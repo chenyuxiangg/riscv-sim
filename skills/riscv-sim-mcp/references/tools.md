@@ -120,6 +120,8 @@ content-type: application/octet-stream
 ## keepalive（始终注册）
 
 - 无参。刷本客户端会话的空闲窗口：MCP 侧 sweeper 与**服务端 15 分钟 TTL** 同时重置
+- **时机**：下一次工具调用可能隔 5 分钟以上（长分析 / 等人 / 编译）时，2–3 分钟调一次；
+  连续调工具或任务收尾不需要它（收尾用 `close_session`）
 - 客户端发的协议层 `ping` 也会触发同一保活路径（老客户端不配工具也能续窗口）
 - 服务端 `POST /api/sessions/{id}/touch` 有 60 秒节流；一分钟内重复调只刷本地窗口，回
   `data.throttled=true`
