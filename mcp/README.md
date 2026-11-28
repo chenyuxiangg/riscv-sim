@@ -1,6 +1,6 @@
 # sim-mcp · AI 接入层
 
-把 `riscv_sim` 的 HTTP 面收成 **11 个 MCP 工具**，让 AI（Claude Code / Cursor / 自研 agent）
+把 `riscv_sim` 的 HTTP 面收成 **12 个 MCP 工具**，让 AI（Claude Code / Cursor / 自研 agent）
 能驱动一个真的在跑的仿真器。对应图：`docs/architecture/mcp-view.svg`。
 
 ## 它是什么，不是什么
@@ -68,7 +68,7 @@ curl -X POST http://127.0.0.1:18877/images \
 
 **装载只有这一条路**（skill 也这么要求）：`load_image` 只在 8 字节基线自检时用 `hex`。
 协议里的 `b64` / `path` 还留着（历史兼容），但不要拿它们装真文件 —— 一个烧上下文，
-一个依赖「文件已经在服务器上」。工具数仍是 11 个。
+一个依赖「文件已经在服务器上」。工具数 12 个（含 `keepalive`）。
 
 ## 起了它之后怎么验
 
