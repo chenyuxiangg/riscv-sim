@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sim-mcp —— 把 riscv_sim 的 HTTP 面收成 11 个 MCP 工具（只依赖标准库）。
+"""sim-mcp —— 把 riscv_sim 的 HTTP 面收成 13 个 MCP 工具（只依赖标准库）。
 
 设计口径（与 docs/architecture/mcp-view.svg 对齐）：
   1. 凭据：客户端持**自己的令牌**（服务端账号库里那把）；MCP 原样转给服务端，
@@ -11,8 +11,9 @@
 传输：MCP Streamable HTTP 的 JSON 子集（POST /mcp，回 application/json）。
   - 不做服务端 SSE 推送（GET /mcp 回 405）⇒ 事件靠 `events(since_seq)` 拉。
   - 支持 `Authorization: Bearer <token>`，也支持退化形态 `/mcp/<token>`。
-  - **文件上行**：`POST /images`（原始字节 + `x-image-name`，同一令牌）。ELF 不进
-    工具参数 —— base64 上百 KB 会把上下文烧光，字节流走 HTTP 才是零成本。
+  - **文件上行**：优先 `POST /images`（原始字节 + `x-image-name`，同一令牌）。ELF
+    不进工具参数 —— base64 上百 KB 会把上下文烧光，字节流走 HTTP 才是零成本；
+    `upload_image(b64)` 只留给**只能调工具**的客户端，大文件仍应走 HTTP。
 
 启动（容器内）：
     SIM_BASE=http://host.docker.internal:8876 \
@@ -362,6 +363,22 @@ def t_keepalive(client: str, args: dict) -> dict:
     }
 
 
+def _install_image_bytes(sid: str, name: str, blob: bytes) -> tuple[int, dict]:
+    """把**原始字节**装进一条已属于本客户端的会话。
+
+    `/images`、`load_image(b64/hex)`、`upload_image` 三条入口共用这一处：
+    「空 body / 超上限」只判一次，转发到服务端的原始字节路径也只有一份。
+    """
+    if not blob:
+        raise SimError("E_MCP-08", "空 body：没有可装载的镜像字节", 400)
+    if len(blob) > MAX_UPLOAD:
+        raise SimError("E_MCP-09", f"太大：{len(blob)} > 上限 {MAX_UPLOAD} 字节", 413)
+    status, body, _ = _http("POST", f"/api/sessions/{sid}/image", raw=blob,
+                            ctype="application/octet-stream",
+                            extra_headers={"x-image-name": name}, timeout=60)
+    return status, body
+
+
 def t_load_image(client: str, args: dict) -> dict:
     sid = OWNER.sid(client)
     name = args.get("name")
@@ -385,13 +402,42 @@ def t_load_image(client: str, args: dict) -> dict:
                     else bytes.fromhex(blob_hex))
         except (ValueError, base64.binascii.Error) as err:
             raise SimError("E_MCP-03", f"hex/b64 解不开：{err}", 400)
-        status, body, _ = _http("POST", f"/api/sessions/{sid}/image", raw=blob,
-                                ctype="application/octet-stream",
-                                extra_headers={"x-image-name": name})
+        _, body = _install_image_bytes(sid, name, blob)
     seg = ", ".join(f"[{s['base']:#x}+{s['size']}]" for s in body.get("segments", []))
     return {
         "text": f"装载 {body.get('name')}（{body.get('kind')}）entry={body.get('entry', 0):#x} 段 {seg}",
         "data": body,
+    }
+
+
+def t_upload_image(client: str, args: dict) -> dict:
+    """`upload_image` —— 工具栏的 `POST /images` 等价物。
+
+    ⚠️ MCP 工具参数只能是 JSON ⇒ 字节只能 base64。这是给「只能调工具、发不了
+       HTTP」的客户端留的兜底；大文件仍应走 `POST /images`（零上下文成本）。
+    """
+    sid = OWNER.sid(client)
+    name = (args.get("name") or "").strip()
+    if not name:
+        raise SimError("E_MCP-03", "缺 name：镜像名决定解析（.elf=ELF，.bin=RawHex）", 400)
+    blob_b64 = (args.get("b64") or "").strip()
+    if not blob_b64:
+        raise SimError("E_MCP-03",
+                       "缺 b64：把文件字节 base64 放进来；大文件走 HTTP POST /images", 400)
+    # 先按 base64 的膨胀比挡一道，避免为了报「太大」先解出一份 16 MiB 的字节。
+    if len(blob_b64) > MAX_UPLOAD * 4 // 3 + 8:
+        raise SimError("E_MCP-09",
+                       f"b64 太长（镜像上限 {MAX_UPLOAD} 字节）；大文件走 HTTP POST /images", 413)
+    try:
+        blob = base64.b64decode(blob_b64, validate=False)
+    except (ValueError, base64.binascii.Error) as err:
+        raise SimError("E_MCP-03", f"b64 解不开：{err}", 400)
+    _, body = _install_image_bytes(sid, name, blob)
+    seg = ", ".join(f"[{s['base']:#x}+{s['size']}]" for s in body.get("segments", []))
+    return {
+        "text": (f"上传并装载 {body.get('name')}（{body.get('kind')}）{len(blob)} B"
+                 f" → {sid} entry={body.get('entry', 0):#x} 段 {seg}"),
+        "data": {"session_id": sid, "bytes": len(blob), **body},
     }
 
 
@@ -749,6 +795,26 @@ TOOLS = [
         "fn": t_load_image,
     },
     {
+        "name": "upload_image",
+        "description": ("把 base64 编码的镜像字节上传并装载进本客户端自己的会话"
+                        "（等价 HTTP `POST /images`，但字节要先进工具参数）。"
+                        "name 决定解析：.elf=ELF，.bin=RawHex；装完即复位到 entry。"
+                        "⚠️ 只给「只能调工具、发不了 HTTP」的客户端兜底：base64 会让"
+                        "上下文膨胀约 1/3（100 KB 的 ELF ⇒ 133 K 字符），大文件请走"
+                        "`POST /images`（原始字节、零上下文成本）。调用前先 boot。"),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string",
+                         "description": "镜像名，决定解析：.elf=ELF，.bin=RawHex（必填）"},
+                "b64": {"type": "string",
+                        "description": "文件原始字节的 base64（大文件请走 POST /images）"},
+            },
+            "required": ["name", "b64"],
+        },
+        "fn": t_upload_image,
+    },
+    {
         "name": "advance",
         "description": ("恰好执行 n 条指令（没有墙钟）。返回 executed / pc / t_ps / stop_reason。"
                         "会话忙时仿真器回 E_SESS-02（409），等 200ms 重试，不要重建会话。"),
@@ -921,8 +987,10 @@ def handle_rpc(msg: dict, client: str) -> dict | None:
         return _rpc_result(msg_id, {
             "protocolVersion": PROTOCOL if asked != PROTOCOL else asked,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "sim-mcp", "version": "0.1.7"},
+            "serverInfo": {"name": "sim-mcp", "version": "0.1.8"},
             "instructions": ("先 boot，再 load_image(hex=原始字节的十六进制)，然后 advance(n)。"
+                             "装真文件优先 POST /images（原始字节）；只能调工具时用 "
+                             "upload_image(name=..., b64=...)，大文件别走它。"
                              "读状态用 inspect(kind=state)。长任务用 run(background=true)+poll_job。"
                              "任务收尾务必调 close_session 释放会话（单账号配额 2 条，别等空闲回收）；"
                              "长思考期间可调 keepalive（或让客户端 ping）续上空闲窗口。"),
@@ -1015,7 +1083,7 @@ def _resolve_client(token: str) -> tuple[bool, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "sim-mcp/0.1.7"
+    server_version = "sim-mcp/0.1.8"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:  # 默认 access log 太吵，审计另有
@@ -1082,11 +1150,12 @@ class Handler(BaseHTTPRequestHandler):
     def _upload(self) -> None:
         """POST /images —— 把客户端手上的 ELF/裸 bin 推给仿真器并装载。
 
-        为什么是 HTTP 端点而不是 `load_image(b64=...)`：
+        为什么 HTTP 是**首选**：
           - 100 KB 的 ELF base64 之后是 133 K 个字符，塞进 MCP 参数就是**烧上下文**，
             而且大多数客户端根本没法把「本地文件」变成参数；
           - 但字节流走 HTTP 是零 token 成本：客户端读文件 → 直接 POST。
-        所以：小文件用 `load_image(b64)`，真文件用这里。
+        所以：真文件优先走这里；工具 `upload_image(b64)` 只给发不了 HTTP 的
+        MCP 客户端兜底（两者最终都落到 `_install_image_bytes`）。
 
         鉴权只看 `SIM_MCP_TOKEN`（客户端那条）；`SIM_TOKEN` 仍只在本进程里。
         目标会话必须是**这个客户端自己的**（先 boot），不替别人装。
@@ -1110,9 +1179,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             sid = OWNER.sid(client)
             blob = self.rfile.read(length)
-            status, body, _ = _http("POST", f"/api/sessions/{sid}/image", raw=blob,
-                                    ctype="application/octet-stream",
-                                    extra_headers={"x-image-name": name}, timeout=60)
+            status, body = _install_image_bytes(sid, name, blob)
             ms = int((time.monotonic() - t0) * 1000)
             print(json.dumps({"audit": "upload", "client": client, "name": name,
                               "bytes": len(blob), "ms": ms, "ok": True}), flush=True)

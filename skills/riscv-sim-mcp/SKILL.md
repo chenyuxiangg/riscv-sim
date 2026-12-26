@@ -1,6 +1,6 @@
 ---
 name: riscv-sim-mcp
-description: 通过 sim-mcp（12 个 MCP 工具）驱动远端 RISC-V 仿真器 riscv_sim：装固件、单步推进、跑到停点、调陷阱交付策略、读寄存器/内存/console、反汇编、设断点、回放事件、保活会话。当用户要求在 RISC-V 仿真器里跑固件或调试、问 pc/寄存器/x5/t_ps/断点/反汇编/串口输出、问「AI 怎么驱动仿真器」，或提到 riscv_sim、sim-mcp、MCP 仿真、RISC-V 调试时使用。不用于编译固件，也不替代 HTTP 契约调试。
+description: 通过 sim-mcp（13 个 MCP 工具）驱动远端 RISC-V 仿真器 riscv_sim：装固件、单步推进、跑到停点、调陷阱交付策略、读寄存器/内存/console、反汇编、设断点、回放事件、保活会话。当用户要求在 RISC-V 仿真器里跑固件或调试、问 pc/寄存器/x5/t_ps/断点/反汇编/串口输出、问「AI 怎么驱动仿真器」，或提到 riscv_sim、sim-mcp、MCP 仿真、RISC-V 调试时使用。不用于编译固件，也不替代 HTTP 契约调试。
 ---
 
 # 用 sim-mcp 驱动 RISC-V 仿真器
@@ -48,11 +48,15 @@ python3 scripts/sim_call.py ... --tool boot --json '{}'
    也不要指望有工具去看别人的会话 —— 看不到，这是设计（越权与不存在同回 `404 E_SESS-01`）。
    会话在**服务端内存**：容器重启/升级后旧 `session_id` 全部失效（回 404），重新 `boot` 即可，
    不要当成 bug。
-2. **装固件只有一条路：客户端把文件字节推到 `POST /images`（`--upload`）。**
-   不要用 `hex` / `b64` / `path` 去装真文件 —— 它们要么烧上下文，要么依赖“文件已经在
+2. **装固件首选 `POST /images`（`--upload`）：客户端把文件字节推过去。**
+   只有**只能调工具、发不了 HTTP** 的客户端才用 `upload_image {name, b64}` 兜底 ——
+   它和 `/images` 落到同一个装载落点，但 base64 会让上下文膨胀约 1/3（100 KB 的 ELF
+   ⇒ 133 K 字符），所以大文件必须想办法走 HTTP。
+   不要用 `load_image` 的 `hex` / `b64` / `path` 去装真文件 —— 它们要么烧上下文，要么依赖“文件已经在
    服务器上”这种本 skill 无法验证的前提：
    - `hex`：只留给 8 字节基线自检（§4），不是装固件的手段；
-   - `b64`：几十 KB 的 ELF 编成上百 K 字符，等于先烧几万 token，还容易截断；
+   - `b64`：几十 KB 的 ELF 编成上百 K 字符，等于先烧几万 token，还容易截断
+     （`upload_image` 是同一代价，只作兜底）；
    - `path`：读的是服务器上的镜像目录（账号模式下是 `/data/images/<你的账号>/`，相对名
      `prog.elf` 会被按账号根解析；v0.1.13 起），你没法确认里面到底是不是用户那个文件。
    文件从**你这侧**读、原始字节直接 POST，是这条路唯一的正确形态。
@@ -81,8 +85,9 @@ python3 scripts/sim_call.py ... --tool boot --json '{}'
 | 工具 | 用途 | 关键参数 |
 |---|---|---|
 | `boot` | 建/复用本客户端会话（**带 board**） | `board`：`qemu-virt` / `default` / `minimal` |
-| `POST /images` | **装固件唯一入口**（HTTP，不是 MCP 工具） | 头 `x-image-name`，body 原始字节 |
+| `POST /images` | **装固件首选入口**（HTTP，零上下文成本） | 头 `x-image-name`，body 原始字节 |
 | `load_image` | 只用于 8 字节基线自检 | `hex`（**不装真文件**） |
+| `upload_image` | 工具栏兜底：base64 上传并装载（等价 `/images`） | `name` + `b64`；先 `boot`；大文件别用 |
 | `advance` | 恰好走 n 条 | `n`（1..100000） |
 | `run` | 跑到停点 | `steps` / `timeout_ms` / `prefix`（console 命中）/ `until`（breakpoint\|halt）/ `background` |
 | `poll_job` | 读异步作业 | `job`（`run(background=true)` 回体里的） |
@@ -145,9 +150,9 @@ close_session                                    → 会话已删，配额立即
 这是**验收基线**：跑出 `pc=8 · x5=3` 说明链路（隧道→MCP→server→内核）全通。
 哪一跳不对，先证链路，再怀疑固件。
 
-## 4.5 上传 ELF（**唯一的装载路径**）
+## 4.5 上传 ELF（**首选：HTTP 字节流**）
 
-MCP 是远端进程，看不见你的磁盘 —— 「文件」永远从**你这侧**推过去，一条路，没有分支：
+MCP 是远端进程，看不见你的磁盘 —— 「文件」永远从**你这侧**推过去，首选一条路：
 
 ```
 python3 scripts/sim_call.py --upload ./fw.elf          # 默认 name 取文件名
@@ -157,6 +162,10 @@ python3 scripts/sim_call.py --upload ./build/app.bin --name app.bin
 等价于 `POST <base>/images`，头 `Authorization: Bearer <MCP令牌>` + `x-image-name: fw.elf`，
 body 就是文件字节。回体 `{ok, bytes, kind, entry, segments, session_id}`，**装完即复位到
 entry**，不用再调 `load_image`。
+
+只能调工具、发不了 HTTP 的客户端用 `upload_image {name, b64}`：它和 `/images`
+落到同一个装载函数，回体多 `session_id` / `bytes`；但 base64 会撑大上下文，
+100 KB 的 ELF 就是 133 K 字符 —— **大文件仍应走 HTTP**。
 
 - 目标必须是**你自己的会话**：先 `boot {"board":"qemu-virt"}`，否则 409。
 - `413 / E_MCP-09` = 超过 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB）。

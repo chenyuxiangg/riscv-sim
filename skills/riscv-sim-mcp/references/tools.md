@@ -1,4 +1,4 @@
-# 工具面细节（sim-mcp 0.1.7）
+# 工具面细节（sim-mcp 0.1.8）
 
 所有工具都是 `tools/call`，返回 `structuredContent = {summary, data}`：`summary` 是给人读的
 一行，`data` 是给判断用的结构。失败时 `isError: true`，`content[0].text` 带错误码。
@@ -15,7 +15,8 @@
 
 ## load_image
 
-- **本 skill 只允许一种装载入口：`POST /images`（见下节）。** 这个工具只留 `hex`
+- **本 skill 首选的装载入口是 `POST /images`（见下节）；只能调工具的客户端用
+  `upload_image`（见后面 `upload_image` 一节）。** 这个工具只留 `hex`
   （8 字节基线自检），协议上还存在 `b64` / `path` 两个参数，但**不要用**：`b64` 烧上下文、
   `path` 依赖「文件已经在服务器上」这个本 skill 无法核实的前提（账号模式下是 `<你的账号>/` 目录，相对名会被解析，但仍建议走上传）。
 - 返回：`{name, kind, entry, segments:[{base,size}]}`
@@ -40,6 +41,23 @@ content-type: application/octet-stream
 - 上限 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB）：超了 `413 / E_MCP-09`；空 body `400 / E_MCP-08`
 - 为什么不用工具参数：100 KB 的 ELF base64 之后是 133 K 字符，等于把上下文烧光；
   而且多数客户端没法把本地文件变成参数。字节流走 HTTP 是零成本路径。
+
+## 文件上行 `upload_image`（工具栏兜底）
+
+只能调工具、发不了任意 HTTP 的客户端用这条；它和 `POST /images` 共用同一个装载函数
+（`_install_image_bytes`），装完同样复位到 `entry`。
+
+```
+upload_image {"name": "fw.elf", "b64": "<文件原始字节的 base64>"}
+```
+
+- 返回（`data`）：`{session_id, bytes, name, kind, entry, segments:[{base,size}], pc}`
+- 先 `boot`，否则 `409 / E_MCP-02`
+- `name` 必填：`.bin` ⇒ RawHex，`.elf` ⇒ ELF
+- 空 `b64` / 解不开 ⇒ `400 / E_MCP-03`；解得出的字节为空 ⇒ `400 / E_MCP-08`；
+  超过 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB）⇒ `413 / E_MCP-09`
+- ⚠️ base64 会让上下文膨胀约 1/3（100 KB 的 ELF ⇒ 133 K 字符）：**大文件仍走
+  `POST /images`**，这条只做兜底
 
 ## advance
 
@@ -150,13 +168,13 @@ content-type: application/octet-stream
 
 | 码 | 出处 | 含义 / 动作 |
 |---|---|---|
-| `E_MCP-03` | load_image | 没给 hex（本 skill 唯一的调用形态），或 hex 不是合法十六进制 |
+| `E_MCP-03` | load_image / upload_image | 没给 hex（基线自检形态）、hex 不是合法十六进制；upload_image 缺 `name`/`b64` 或 b64 解不开 |
 | `E_MCP-04` | advance | `n` 越界（不在 1..MAX_STEPS） |
 | `E_MCP-05` | poll_job | 缺 `job` |
 | `E_MCP-06` | inspect / disasm | `memory` 缺 `addr`，或 `kind` 不认识 |
 | `E_MCP-07` | breakpoints | `op` 不认识，或 `set` 三选一都没给 / `clear` 缺 `id` |
-| `E_MCP-08` | `POST /images` | body 空（发的是 JSON 不是字节流） |
-| `E_MCP-09` | `POST /images` | 超过 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB） |
+| `E_MCP-08` | `POST /images` / upload_image | body 空（发的是 JSON 不是字节流），或 b64 解出空字节 |
+| `E_MCP-09` | `POST /images` / upload_image | 超过 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB） |
 | `E_SESS-02` | 服务端 | 会话忙（409），等 200ms 重试 |
 | `E_PROTO-08` | 服务端 | 不接受的文件形态（`.hex` 文本） |
 | `E_PLT-22` | 服务端 | 会话没有生效板：`boot` 没带 `board` |
