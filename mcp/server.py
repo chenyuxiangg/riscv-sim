@@ -647,14 +647,23 @@ def t_breakpoints(client: str, args: dict) -> dict:
     if op == "list":
         _, body, _ = _http("GET", base)
     elif op == "set":
+        # ⚠️ **不是 elif 链**：`addr` / `symbol` 是**选择器**（互斥，交给
+        #    服务端判），`condition` 是**可选修饰**（两者都能带）。
+        #    曾经的 elif 链「先命中先取」⇒ ⇒ 同时给 addr 与 condition 时条件
+        #    被**静默丢弃** ⇒ ⇒ 注册成无条件断点：拿一个必然为假的表达式
+        #    （x14 == 999999 而 x14 = 15）验证，程序照样停在断点地址上。
         req = {}
         if args.get("addr") is not None:
             req["addr"] = int(args["addr"])
-        elif args.get("symbol"):
+        if args.get("symbol"):
             req["symbol"] = args["symbol"]
-        elif args.get("condition"):
-            req["condition"] = args["condition"]
-        else:
+        if args.get("condition") is not None:
+            condition = str(args["condition"])
+            if not condition.strip():
+                # 空白条件**不能**当成「没给」（那就会退化成无条件断点）。
+                raise SimError("E_MCP-07", "condition 不能是空白；无条件断点就别给这个字段", 400)
+            req["condition"] = condition
+        if not req:
             raise SimError("E_MCP-07", "set 要给 addr / symbol / condition 之一", 400)
         _, body, _ = _http("POST", base, body=req)
     elif op == "clear":
@@ -903,7 +912,8 @@ TOOLS = [
     },
     {
         "name": "breakpoints",
-        "description": "断点表：op=list / set（addr|symbol|condition 三选一）/ clear(id) / enable(id,enabled)。",
+        "description": ("断点表：op=list / set（addr|symbol 二选一，均可再带 condition；"
+                        "只给 condition ⇒ 观察式条目）/ clear(id) / enable(id,enabled)。"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -987,7 +997,7 @@ def handle_rpc(msg: dict, client: str) -> dict | None:
         return _rpc_result(msg_id, {
             "protocolVersion": PROTOCOL if asked != PROTOCOL else asked,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "sim-mcp", "version": "0.1.8"},
+            "serverInfo": {"name": "sim-mcp", "version": "0.1.9"},
             "instructions": ("先 boot，再 load_image(hex=原始字节的十六进制)，然后 advance(n)。"
                              "装真文件优先 POST /images（原始字节）；只能调工具时用 "
                              "upload_image(name=..., b64=...)，大文件别走它。"
@@ -1083,7 +1093,7 @@ def _resolve_client(token: str) -> tuple[bool, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "sim-mcp/0.1.8"
+    server_version = "sim-mcp/0.1.9"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:  # 默认 access log 太吵，审计另有

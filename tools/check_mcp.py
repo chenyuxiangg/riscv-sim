@@ -133,7 +133,35 @@ def main() -> int:
     assert ev["data"]["frames"], "事件环里应该有 SimStateDelta"
     assert ev["data"]["next"] >= 1, ev["data"]["next"]
 
-    # 8) 主动释放：跑完就还配额（不必等 MCP 5 分钟 sweeper / 服务端 15 分钟 TTL）
+    # 9) 断点：`addr` + `condition` 必须**一起**生效（曾经 elif 链把 condition
+    #    静默丢掉 ⇒ 注册成无条件断点 ⇒ 条件为假也停）。
+    #    固件：pc=0 `addi x5,x0,2` · pc=4 `addi x5,x5,1` ⇒ 取指 pc=4 时 x5=2。
+    bp = mcp.call("breakpoints", {"op": "set", "addr": 4, "condition": "x5 == 99"})
+    bp_table = bp["data"].get("breakpoints") or []
+    entry = next((item for item in bp_table
+                  if (item.get("breakpoint") or item).get("addr") == 4), None)
+    assert entry, f"断点没落表：{bp['data']}"
+    assert (entry.get("breakpoint") or entry).get("condition") == "x5 == 99", \
+        f"条件被静默丢弃（注册成了无条件断点）：{entry}"
+    ran = mcp.call("run", {"steps": 2})
+    assert ran["data"]["stop_reason"] != "breakpoint", \
+        f"条件为假却停在断点地址上：{ran['data']}"
+    assert ran["data"]["executed"] == 2 and ran["data"]["pc"] == 8, ran["data"]
+    mcp.call("breakpoints", {"op": "clear", "id": 4})
+
+    # 条件为真 ⇒ 必须停在断点地址（证明条件**参与**了判断，不是被忽略）
+    mcp.call("upload_image", {
+        "name": "fw8-bp.bin",
+        "b64": base64.b64encode(bytes.fromhex(FW_HEX)).decode(),
+    })
+    bp2 = mcp.call("breakpoints", {"op": "set", "addr": 4, "condition": "x5 == 2"})
+    assert bp2["data"], bp2["data"]
+    stopped = mcp.call("run", {"until": "breakpoint", "timeout_ms": 2000})
+    assert stopped["data"]["stop_reason"] == "breakpoint", stopped["data"]
+    assert stopped["data"]["pc"] == 4, stopped["data"]
+    print("breakpoints → 条件断点：假条件不停 · 真条件停在 pc=4")
+
+    # 10) 主动释放：跑完就还配额（不必等 MCP 5 分钟 sweeper / 服务端 15 分钟 TTL）
     closed = mcp.call("close_session")
     print("close_session →", closed["summary"])
     assert closed["data"]["closed"] is True, closed["data"]

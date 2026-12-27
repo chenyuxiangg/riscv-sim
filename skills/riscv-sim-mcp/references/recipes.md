@@ -39,6 +39,17 @@ breakpoints {"op":"list"}
 判据：`stop_reason=breakpoint` 且 `pc=8`。
 `pc` 不是 8 ⇒ 断点没落在已装载的段上（先 `disasm {"addr":8,"count":4}` 看有没有指令）。
 
+**带条件**的地址断点（8 号地址上，`x14` 等于 15 才停）：
+
+```
+breakpoints {"op":"set","addr":8,"condition":"x14 == 15"}
+run {"until":"breakpoint","timeout_ms":3000}
+```
+
+判据：条件为假 ⇒ 跑满 `steps` / 撞墙钟（`stop_reason=steps|timeout`），**不**停在 8；
+条件为真 ⇒ `stop_reason=breakpoint` 且 `pc=8`。
+只给 `condition`（不给 `addr`/`symbol`）是另一回事：那是**观察式**条目，每条指令求值一次。
+
 ## R3 · 按串口输出停机（固件 printf 调试）
 
 ```

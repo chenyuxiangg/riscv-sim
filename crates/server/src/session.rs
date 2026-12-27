@@ -995,16 +995,18 @@ impl SessionHandle {
         }
     }
 
-    /// 投递一个作业并等回执。忙 ⇒ `409 + E_SESS-02`；线程没了 ⇒
-    /// `500 + E_SESS-03`。
-    pub fn ping(&self) -> Result<(u32, u64), ApiError> {
-        if !self.is_alive() {
-            return Err(ApiError::session_poisoned(&self.id));
-        }
-        // ⚠️ 「忙」有一瞬的**假阳性**：会话线程先发回执、再清 `busy` 位
-        //    ⇒ ⇒ 调用方拿到回执**立刻**发下一条（`POST /api/boot` 就是这种
-        //    节奏）时，可能正好撞进这个缝隙。这里最多等 [`BUSY_GRACE`]；
-        //    真在跑的命令（毫秒级以上）照样回 409 —— 判据没被放宽。
+    /// 「这个会话现在能不能收新作业」的唯一判据：忙 ⇒ `409 + E_SESS-02`。
+    ///
+    /// ⚠️ 「忙」有一瞬的**假阳性**：会话线程先发回执、再清 `busy` 位
+    ///    ⇒ ⇒ 调用方拿到回执**立刻**发下一条（`POST /api/boot`、以及
+    ///    「装载完马上提交异步 run」都是这种节奏）时，可能正好撞进这个
+    ///    缝隙。这里最多等 [`BUSY_GRACE`]；真在跑的命令（毫秒级以上）
+    ///    照样回 409 —— 判据没被放宽。
+    ///
+    /// ⚠️ **三个投递口共用一个落点**（`submit` / `ping` / `run_async`）：
+    ///    少一处就会在那条最自然的「回执 → 下一条」节奏上假红
+    ///    （`async_run_reports_through_a_job_slot` 曾经偶发 409）。
+    fn ensure_idle(&self) -> Result<(), ApiError> {
         if self.busy.load(Ordering::Acquire) {
             let mut waited = Duration::ZERO;
             while self.busy.load(Ordering::Acquire) && waited < BUSY_GRACE {
@@ -1015,6 +1017,16 @@ impl SessionHandle {
                 return Err(ApiError::session_busy(&self.id));
             }
         }
+        Ok(())
+    }
+
+    /// 投递一个作业并等回执。忙 ⇒ `409 + E_SESS-02`；线程没了 ⇒
+    /// `500 + E_SESS-03`。
+    pub fn ping(&self) -> Result<(u32, u64), ApiError> {
+        if !self.is_alive() {
+            return Err(ApiError::session_poisoned(&self.id));
+        }
+        self.ensure_idle()?;
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(Job::Ping { reply: tx })
@@ -1037,20 +1049,7 @@ impl SessionHandle {
         if !self.is_alive() {
             return Err(ApiError::session_poisoned(&self.id));
         }
-        // ⚠️ 「忙」有一瞬的**假阳性**：会话线程先发回执、再清 `busy` 位
-        //    ⇒ ⇒ 调用方拿到回执**立刻**发下一条（`POST /api/boot` 就是这种
-        //    节奏）时，可能正好撞进这个缝隙。这里最多等 [`BUSY_GRACE`]；
-        //    真在跑的命令（毫秒级以上）照样回 409 —— 判据没被放宽。
-        if self.busy.load(Ordering::Acquire) {
-            let mut waited = Duration::ZERO;
-            while self.busy.load(Ordering::Acquire) && waited < BUSY_GRACE {
-                thread::sleep(BUSY_GRACE_STEP);
-                waited += BUSY_GRACE_STEP;
-            }
-            if self.busy.load(Ordering::Acquire) {
-                return Err(ApiError::session_busy(&self.id));
-            }
-        }
+        self.ensure_idle()?;
         let (tx, rx) = mpsc::channel();
         self.tx
             .send(make(tx))
@@ -1179,9 +1178,10 @@ impl SessionHandle {
         if !self.is_alive() {
             return Err(ApiError::session_poisoned(&self.id));
         }
-        if self.busy.load(Ordering::Acquire) {
-            return Err(ApiError::session_busy(&self.id));
-        }
+        // ⚠️ 这里曾经只 `load(busy)` 就直接 409：装载回执刚回来、`busy` 位
+        //    还没清的那一瞬会被判成「忙」⇒ ⇒ 「装载完马上提交异步 run」
+        //    偶发 409。走与 `submit` 同一个 [`Self::ensure_idle`]。
+        self.ensure_idle()?;
         let slot = Arc::new(AsyncSlot::new("run"));
         let job_id = {
             let mut table = self

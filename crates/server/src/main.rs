@@ -29,6 +29,8 @@
 mod account;
 mod api;
 #[cfg(test)]
+mod api_breakpoint_tests;
+#[cfg(test)]
 mod api_isolation_tests;
 mod config;
 mod error;
@@ -94,7 +96,9 @@ usage: riscv_sim_server [options]
   GET    /api/sessions/<id>/symbols ?limit -> {symbols, returned}
   GET    /api/sessions/<id>/disasm  ?addr&count -> {entries} (may be short)
   GET    /api/sessions/<id>/breakpoints -> {breakpoints, pc}
-  POST   /api/sessions/<id>/breakpoints {addr|symbol|condition} -> 201 + table
+  POST   /api/sessions/<id>/breakpoints {addr|symbol, condition?} -> 201 + table
+                                     (addr/symbol 二选一；condition 可选 ⇒ 带条件的地址断点；
+                                      只给 condition ⇒ 观察式条目)
   DELETE /api/sessions/<id>/breakpoints/<bp> -> table (idempotent)
   PUT    /api/sessions/<id>/breakpoints/<bp>/enabled {enabled} -> table
   GET    /api/sessions/<id>/events  ?since&limit -> {frames[{seq,event}], next, lost}

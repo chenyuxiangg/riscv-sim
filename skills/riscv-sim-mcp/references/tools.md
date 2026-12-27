@@ -1,4 +1,4 @@
-# 工具面细节（sim-mcp 0.1.8）
+# 工具面细节（sim-mcp 0.1.9）
 
 所有工具都是 `tools/call`，返回 `structuredContent = {summary, data}`：`summary` 是给人读的
 一行，`data` 是给判断用的结构。失败时 `isError: true`，`content[0].text` 带错误码。
@@ -122,7 +122,11 @@ upload_image {"name": "fw.elf", "b64": "<文件原始字节的 base64>"}
 ## breakpoints
 
 - `op=list` 无参
-- `op=set` 三选一：`addr`（十进制）、`symbol`、`condition`（只取第一个命中的字段）
+- `op=set`：`addr`（十进制）与 `symbol` **二选一**（都给 ⇒ 服务端 400），
+  两者都可再带 `condition` ⇒ **带条件的地址断点**（该地址命中时还要谓词为真才停）；
+  **只给** `condition` ⇒ 观察式条目（不绑地址，按指令步求值）
+- `condition` 是**可选修饰**，不会被静默丢弃（旧版 elif 链会：给了 `addr` +
+  `condition` 时条件不生效）；空白条件按 400 拒，**不**退化成无条件断点
 - `op=clear` 要 `id`（断点表里的 id，不是地址）
 - `op=enable` 要 `id` + `enabled`
 - 返回：`{breakpoints:[...]}`（工具层会把条数与前几条摘要打在 `summary` 里）
@@ -172,7 +176,7 @@ upload_image {"name": "fw.elf", "b64": "<文件原始字节的 base64>"}
 | `E_MCP-04` | advance | `n` 越界（不在 1..MAX_STEPS） |
 | `E_MCP-05` | poll_job | 缺 `job` |
 | `E_MCP-06` | inspect / disasm | `memory` 缺 `addr`，或 `kind` 不认识 |
-| `E_MCP-07` | breakpoints | `op` 不认识，或 `set` 三选一都没给 / `clear` 缺 `id` |
+| `E_MCP-07` | breakpoints | `op` 不认识，或 `set` 三个字段都没给 / `condition` 是空白 / `clear` 缺 `id` |
 | `E_MCP-08` | `POST /images` / upload_image | body 空（发的是 JSON 不是字节流），或 b64 解出空字节 |
 | `E_MCP-09` | `POST /images` / upload_image | 超过 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB） |
 | `E_SESS-02` | 服务端 | 会话忙（409），等 200ms 重试 |
