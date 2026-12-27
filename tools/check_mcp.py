@@ -4,16 +4,16 @@
     python3 tools/check_mcp.py --url http://127.0.0.1:18877/mcp --token <MCP 令牌>
 
 断言（这条线就是「AI 能自己跑起来」的判据）：
-    1. tools/list 至少 13 个工具，且 boot / load_image / upload_image / advance /
-       close_session 都在
+    1. tools/list 至少 12 个工具，boot / upload_image / advance / close_session 都在，
+       且已下线的 load_image **不在**（装载只剩 `upload_image` 与 `POST /images`）
     2. boot 拿到 session_id
-    3. 装 8 字节 RawHex 固件（addi x5,x0,2 → addi x5,x5,1）
+    3. upload_image(b64) 装 8 字节 RawHex 固件（addi x5,x0,2 → addi x5,x5,1），装完 pc 复位到 0
     4. advance(2) ⇒ executed=2 · pc=8 · t_ps=2000
     5. inspect(state) ⇒ x5=3
-    6. upload_image(b64) ⇒ 同一份字节从**工具参数**进去，装完 pc 复位到 0
-    7. events(since=0) 能取到东西（EventRing 有 seq）
-    8. 文件上行 POST /images：同一个令牌推 8 字节 bin，回体是 Elf/RawHex + entry
+    6. events(since=0) 能取到东西（EventRing 有 seq）
+    7. 文件上行 POST /images：同一个令牌推 8 字节 bin，回体是 Elf/RawHex + entry
        （这条对应「客户端把 ELF 推给仿真器」那条路径：字节流走 HTTP，不进工具参数）
+    8. 断点 addr + condition 一起生效（假条件不停 / 真条件停在断点地址）
 """
 import argparse
 import base64
@@ -72,9 +72,10 @@ def main() -> int:
     mcp.rpc("notifications/initialized")
     tools = [t["name"] for t in mcp.rpc("tools/list")["result"]["tools"]]
     print("tools →", tools)
-    assert len(tools) >= 13, f"工具数少于 13：{tools}"
-    for need in ("boot", "load_image", "upload_image", "advance", "inspect", "close_session"):
+    assert len(tools) >= 12, f"工具数少于 12：{tools}"
+    for need in ("boot", "upload_image", "advance", "inspect", "close_session"):
         assert need in tools, f"缺工具 {need}"
+    assert "load_image" not in tools, f"load_image 已下线，不该还在工具表里：{tools}"
 
     boot = mcp.call("boot", {"board": "qemu-virt"})
     sid = boot["data"]["session_id"]
@@ -85,8 +86,18 @@ def main() -> int:
     assert ka["data"]["session_id"] == sid, ka["data"]
     mcp.rpc("ping")  # 协议层心跳也走同一条保活路径，回体必须还是空结果
 
-    img = mcp.call("load_image", {"hex": FW_HEX, "name": "fw8.bin"})
-    print("load_image →", img["summary"])
+    # 3) 装 8 字节 RawHex 固件：`load_image` 已下线，工具侧只剩 upload_image
+    #    （字节只能 base64）；真文件仍应走 POST /images。
+    img = mcp.call("upload_image", {
+        "name": "fw8.bin",
+        "b64": base64.b64encode(bytes.fromhex(FW_HEX)).decode(),
+    })
+    print("upload_image →", img["summary"])
+    assert img["data"]["bytes"] == 8, img["data"]
+    assert img["data"]["entry"] == 0, img["data"]
+    assert img["data"]["kind"] in ("RawHex", "Elf"), img["data"]
+    reset = mcp.call("inspect", {"kind": "state"})
+    assert reset["data"]["pc"] == 0, f"装完应复位到 entry=0：{reset['data']}"
 
     adv = mcp.call("advance", {"n": 2})
     print("advance →", adv["summary"])
@@ -97,18 +108,6 @@ def main() -> int:
     print("inspect →", st["summary"])
     assert st["data"]["registers"][5] == 3, st["data"]["registers"]
 
-    # 6) 工具栏的文件上行：字节只能 base64，装完必须和 POST /images 一样复位到 entry
-    up_tool = mcp.call("upload_image", {
-        "name": "fw8-upload.bin",
-        "b64": base64.b64encode(bytes.fromhex(FW_HEX)).decode(),
-    })
-    print("upload_image →", up_tool["summary"])
-    assert up_tool["data"]["bytes"] == 8, up_tool["data"]
-    assert up_tool["data"]["entry"] == 0, up_tool["data"]
-    assert up_tool["data"]["kind"] in ("RawHex", "Elf"), up_tool["data"]
-    reset = mcp.call("inspect", {"kind": "state"})
-    assert reset["data"]["pc"] == 0, f"装完应复位到 entry=0：{reset['data']}"
-
     c1 = mcp.call("inspect", {"kind": "console", "offset": 0})
     c2 = mcp.call("inspect", {"kind": "console", "offset": 0})
     assert c1["data"]["text"] == c2["data"]["text"], "同 offset 重读必须一致（读不消费）"
@@ -116,7 +115,7 @@ def main() -> int:
     assert c1["data"].get("lost", 0) == 0, c1["data"]
     print("console →", c1["summary"][:120])
 
-    # 8) 文件上行：真文件不该走工具参数（base64 会烧上下文），走 POST /images
+    # 4) 文件上行：真文件不该走工具参数（base64 会烧上下文），走 POST /images
     base = args.url.rsplit("/mcp", 1)[0] if args.url.endswith("/mcp") else args.url
     req = urllib.request.Request(f"{base}/images", data=bytes.fromhex(FW_HEX), method="POST")
     req.add_header("authorization", f"Bearer {args.token}")
@@ -133,7 +132,7 @@ def main() -> int:
     assert ev["data"]["frames"], "事件环里应该有 SimStateDelta"
     assert ev["data"]["next"] >= 1, ev["data"]["next"]
 
-    # 9) 断点：`addr` + `condition` 必须**一起**生效（曾经 elif 链把 condition
+    # 5) 断点：`addr` + `condition` 必须**一起**生效（曾经 elif 链把 condition
     #    静默丢掉 ⇒ 注册成无条件断点 ⇒ 条件为假也停）。
     #    固件：pc=0 `addi x5,x0,2` · pc=4 `addi x5,x5,1` ⇒ 取指 pc=4 时 x5=2。
     bp = mcp.call("breakpoints", {"op": "set", "addr": 4, "condition": "x5 == 99"})
@@ -161,7 +160,7 @@ def main() -> int:
     assert stopped["data"]["pc"] == 4, stopped["data"]
     print("breakpoints → 条件断点：假条件不停 · 真条件停在 pc=4")
 
-    # 10) 主动释放：跑完就还配额（不必等 MCP 5 分钟 sweeper / 服务端 15 分钟 TTL）
+    # 6) 主动释放：跑完就还配额（不必等 MCP 5 分钟 sweeper / 服务端 15 分钟 TTL）
     closed = mcp.call("close_session")
     print("close_session →", closed["summary"])
     assert closed["data"]["closed"] is True, closed["data"]

@@ -19,7 +19,7 @@ run {"steps":50}
 
 ```
 boot {}
-load_image {"hex":"9302200093821200","name":"fw8.bin"}
+upload_image {"name":"fw8.bin","b64":"kwIgAJOCEgA="}
 advance {"n":2}
 inspect {"kind":"state"}
 ```
@@ -116,7 +116,7 @@ events {"since":<next>,"limit":32}   → 继续
 ```
 tools/list                # 先确认有 reset
 reset {}
-# 再装一次：sim_call.py --upload ./fw.bin（不调 load_image）
+# 再装一次：sim_call.py --upload ./fw.bin（工具侧只剩 upload_image 兜底）
 ```
 
 判据：`tools/list` 里没有 `reset` 就**不要**尝试，直接告诉用户开

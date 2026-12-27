@@ -177,9 +177,9 @@ svg.append(card(BX + 376, BY + 80, 328, 104, "会话归属表（隔离的唯一�
     "对客户端永不暴露 /api/sessions 列表",
 ], fill="#ffffff", stroke="#c3cedb", size=10.5))
 
-svg.append(card(BX + 32, BY + 196, 328, 156, "工具层 · 13 个（写细分 / 读合并）", [
-    "boot · load_image · upload_image · advance",
-    "run · stop_policy · poll_job · inspect(kind)",
+svg.append(card(BX + 32, BY + 196, 328, 156, "工具层 · 12 个（写细分 / 读合并）", [
+    "boot · upload_image · advance · run",
+    "stop_policy · poll_job · inspect(kind)",
     "disasm · breakpoints · events · keepalive",
     "close_session（收尾必调，还配额）",
     "读合并、写细分；只认 Command 变体（不认路由）",

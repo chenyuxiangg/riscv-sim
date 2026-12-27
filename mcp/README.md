@@ -1,6 +1,6 @@
 # sim-mcp · AI 接入层
 
-把 `riscv_sim` 的 HTTP 面收成 **13 个 MCP 工具**，让 AI（Claude Code / Cursor / 自研 agent）
+把 `riscv_sim` 的 HTTP 面收成 **12 个 MCP 工具**，让 AI（Claude Code / Cursor / 自研 agent）
 能驱动一个真的在跑的仿真器。对应图：`docs/architecture/mcp-view.svg`。
 
 ## 它是什么，不是什么
@@ -14,13 +14,13 @@
 | 令牌 | 谁持有 | 能干什么 |
 |---|---|---|
 | `SIM_TOKEN` | **只有本进程**（env） | 建/删/查所有会话、跑任意固件 |
-| `SIM_MCP_TOKEN` | 客户端 | 只能调 13 个工具，且只见自己的会话 |
+| `SIM_MCP_TOKEN` | 客户端 | 只能调 12 个工具，且只见自己的会话 |
 
 启动时若两条令牌相同 ⇒ 直接拒绝启动（那等于把两层凭据退化成一层）。
 
 ## 工具面（写细分 / 读合并）
 
-`boot` · `load_image` · `upload_image` · `advance` · `run` · `stop_policy` · `poll_job` · `inspect` · `disasm` · `breakpoints` · `events` · `keepalive` · `close_session`
+`boot` · `upload_image` · `advance` · `run` · `stop_policy` · `poll_job` · `inspect` · `disasm` · `breakpoints` · `events` · `keepalive` · `close_session`
 （`close_session` 是**正常生命周期**工具，始终注册：**每个任务收尾都要调**，跑完主动还配额；`reset` / `drop_session` 属破坏性，需 `SIM_MCP_ALLOW_DESTRUCTIVE=1` 才注册）
 
 `keepalive` 只续空闲窗口：客户端 `ping` 也算（协议层心跳顺手 touch），服务端
@@ -66,13 +66,12 @@ curl -X POST http://127.0.0.1:18877/images \
 
 回体 `{ok, bytes, kind, entry, segments, session_id}`，装完即复位到 `entry`。
 
-**首选仍是这一条路**（skill 也这么要求）：`load_image` 只在 8 字节基线自检时用 `hex`。
-协议里的 `b64` / `path` 还留着（历史兼容），但不要拿它们装真文件 —— 一个烧上下文，
-一个依赖「文件已经在服务器上」。
+**首选就是这一条路**（skill 也这么要求）：工具侧没有「按十六进制/服务器路径装载」的入口
+了（`load_image` 已从工具面下线），工具只能 base64 兜底。
 
 **只能调工具、发不了 HTTP 的客户端**用 `upload_image {name, b64}`：它和 `/images`
 落到同一个 `_install_image_bytes`，同样先 `boot`、同样复位到 `entry`；代价是 base64
-把上下文撑大约 1/3。所以它只做兜底，大 ELF 仍应走 HTTP。工具数 13 个（含 `keepalive`）。
+把上下文撑大约 1/3。所以它只做兜底，大 ELF 仍应走 HTTP。工具数 12 个（含 `keepalive`）。
 
 ## 起了它之后怎么验
 
@@ -81,7 +80,7 @@ curl -X POST http://127.0.0.1:18877/images \
 python3 tools/check_mcp.py --url http://127.0.0.1:18877/mcp --token "$SIM_MCP_TOKEN"
 ```
 
-期望：`装固件（load_image + upload_image）→ advance(2) → pc=8 · x5=3`
+期望：`装固件（upload_image → 复位 pc=0）→ advance(2) → pc=8 · x5=3`
 （8 字节 RawHex：`addi x5,x0,2` + `addi x5,x5,1`）。
 
 ## 客户端配置（Streamable HTTP）
