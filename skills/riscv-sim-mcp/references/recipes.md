@@ -19,7 +19,7 @@ run {"steps":50}
 
 ```
 boot {}
-load_image {"hex":"9302200093821200","name":"fw8.bin"}
+upload_image {"name":"fw8.bin","b64":"kwIgAJOCEgA="}
 advance {"n":2}
 inspect {"kind":"state"}
 ```
@@ -38,6 +38,17 @@ breakpoints {"op":"list"}
 
 判据：`stop_reason=breakpoint` 且 `pc=8`。
 `pc` 不是 8 ⇒ 断点没落在已装载的段上（先 `disasm {"addr":8,"count":4}` 看有没有指令）。
+
+**带条件**的地址断点（8 号地址上，`x14` 等于 15 才停）：
+
+```
+breakpoints {"op":"set","addr":8,"condition":"x14 == 15"}
+run {"until":"breakpoint","timeout_ms":3000}
+```
+
+判据：条件为假 ⇒ 跑满 `steps` / 撞墙钟（`stop_reason=steps|timeout`），**不**停在 8；
+条件为真 ⇒ `stop_reason=breakpoint` 且 `pc=8`。
+只给 `condition`（不给 `addr`/`symbol`）是另一回事：那是**观察式**条目，每条指令求值一次。
 
 ## R3 · 按串口输出停机（固件 printf 调试）
 
@@ -105,7 +116,7 @@ events {"since":<next>,"limit":32}   → 继续
 ```
 tools/list                # 先确认有 reset
 reset {}
-# 再装一次：sim_call.py --upload ./fw.bin（不调 load_image）
+# 再装一次：sim_call.py --upload ./fw.bin（工具侧只剩 upload_image 兜底）
 ```
 
 判据：`tools/list` 里没有 `reset` 就**不要**尝试，直接告诉用户开

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sim-mcp —— 把 riscv_sim 的 HTTP 面收成 13 个 MCP 工具（只依赖标准库）。
+"""sim-mcp —— 把 riscv_sim 的 HTTP 面收成 12 个 MCP 工具（只依赖标准库）。
 
 设计口径（与 docs/architecture/mcp-view.svg 对齐）：
   1. 凭据：客户端持**自己的令牌**（服务端账号库里那把）；MCP 原样转给服务端，
@@ -209,7 +209,7 @@ class Ownership:
             if status == 200:
                 if board and board != cur["board"]:
                     # 板是建会话时定死的，改不了 ⇒ 换板只能重建。只动自己的会话。
-                    # 不这么做的话：首次 boot 没给 board ⇒ 会话永远没板，load_image
+                    # 不这么做的话：首次 boot 没给 board ⇒ 会话永远没板，装载
                     # 一直回 E_PLT-22，而 boot 一直「复用成功」，看着像工具坏了。
                     print(json.dumps({"audit": "rebind", "from": cur["board"],
                                       "to": board}), flush=True)
@@ -366,8 +366,8 @@ def t_keepalive(client: str, args: dict) -> dict:
 def _install_image_bytes(sid: str, name: str, blob: bytes) -> tuple[int, dict]:
     """把**原始字节**装进一条已属于本客户端的会话。
 
-    `/images`、`load_image(b64/hex)`、`upload_image` 三条入口共用这一处：
-    「空 body / 超上限」只判一次，转发到服务端的原始字节路径也只有一份。
+    `/images`、`upload_image` 两条入口共用这一处：「空 body / 超上限」只判一次，
+    转发到服务端的原始字节路径也只有一份。
     """
     if not blob:
         raise SimError("E_MCP-08", "空 body：没有可装载的镜像字节", 400)
@@ -377,37 +377,6 @@ def _install_image_bytes(sid: str, name: str, blob: bytes) -> tuple[int, dict]:
                             ctype="application/octet-stream",
                             extra_headers={"x-image-name": name}, timeout=60)
     return status, body
-
-
-def t_load_image(client: str, args: dict) -> dict:
-    sid = OWNER.sid(client)
-    name = args.get("name")
-    path = args.get("path")
-    if path:
-        # ⚠️ 给了 path 就别替客户端编名字：服务端会按文件名推 name
-        #    （`osz_red.elf` 报成 `fw.bin` ⇒ 摘要和落盘名都对不上）。
-        body: dict = {"path": path}
-        if name:
-            body["name"] = name
-        status, body, _ = _http("POST", f"/api/sessions/{sid}/image", body=body)
-    else:
-        name = name or "fw.bin"
-        blob_hex = (args.get("hex") or "").replace("0x", "").replace(" ", "").replace("\n", "")
-        blob_b64 = (args.get("b64") or "").strip()
-        if not blob_hex and not blob_b64:
-            raise SimError("E_MCP-03",
-                           "三选一：hex（原始字节的十六进制）/ b64（小文件，<20KB）/ path", 400)
-        try:
-            blob = (base64.b64decode(blob_b64, validate=False) if blob_b64
-                    else bytes.fromhex(blob_hex))
-        except (ValueError, base64.binascii.Error) as err:
-            raise SimError("E_MCP-03", f"hex/b64 解不开：{err}", 400)
-        _, body = _install_image_bytes(sid, name, blob)
-    seg = ", ".join(f"[{s['base']:#x}+{s['size']}]" for s in body.get("segments", []))
-    return {
-        "text": f"装载 {body.get('name')}（{body.get('kind')}）entry={body.get('entry', 0):#x} 段 {seg}",
-        "data": body,
-    }
 
 
 def t_upload_image(client: str, args: dict) -> dict:
@@ -647,14 +616,23 @@ def t_breakpoints(client: str, args: dict) -> dict:
     if op == "list":
         _, body, _ = _http("GET", base)
     elif op == "set":
+        # ⚠️ **不是 elif 链**：`addr` / `symbol` 是**选择器**（互斥，交给
+        #    服务端判），`condition` 是**可选修饰**（两者都能带）。
+        #    曾经的 elif 链「先命中先取」⇒ ⇒ 同时给 addr 与 condition 时条件
+        #    被**静默丢弃** ⇒ ⇒ 注册成无条件断点：拿一个必然为假的表达式
+        #    （x14 == 999999 而 x14 = 15）验证，程序照样停在断点地址上。
         req = {}
         if args.get("addr") is not None:
             req["addr"] = int(args["addr"])
-        elif args.get("symbol"):
+        if args.get("symbol"):
             req["symbol"] = args["symbol"]
-        elif args.get("condition"):
-            req["condition"] = args["condition"]
-        else:
+        if args.get("condition") is not None:
+            condition = str(args["condition"])
+            if not condition.strip():
+                # 空白条件**不能**当成「没给」（那就会退化成无条件断点）。
+                raise SimError("E_MCP-07", "condition 不能是空白；无条件断点就别给这个字段", 400)
+            req["condition"] = condition
+        if not req:
             raise SimError("E_MCP-07", "set 要给 addr / symbol / condition 之一", 400)
         _, body, _ = _http("POST", base, body=req)
     elif op == "clear":
@@ -779,22 +757,6 @@ TOOLS = [
         "fn": t_boot,
     },
     {
-        "name": "load_image",
-        "description": ("装载固件：hex（**原始字节**的十六进制，不是 Intel HEX 文件）/ "
-                        "b64（小文件，几十 KB 以内；大 ELF 走 POST /images 上行）/ "
-                        "path（服务器白名单）。8 字节最小固件即可跑。"),
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "hex": {"type": "string", "description": "原始字节的十六进制，如 9302200093821200"},
-                "path": {"type": "string", "description": "服务器侧白名单路径（/data/images 下）"},
-                "b64": {"type": "string", "description": "文件字节的 base64（小文件用；大文件走 POST /images）"},
-                "name": {"type": "string", "description": "镜像名，决定 kind；.bin=RawHex，.elf=ELF"},
-            },
-        },
-        "fn": t_load_image,
-    },
-    {
         "name": "upload_image",
         "description": ("把 base64 编码的镜像字节上传并装载进本客户端自己的会话"
                         "（等价 HTTP `POST /images`，但字节要先进工具参数）。"
@@ -903,7 +865,8 @@ TOOLS = [
     },
     {
         "name": "breakpoints",
-        "description": "断点表：op=list / set（addr|symbol|condition 三选一）/ clear(id) / enable(id,enabled)。",
+        "description": ("断点表：op=list / set（addr|symbol 二选一，均可再带 condition；"
+                        "只给 condition ⇒ 观察式条目）/ clear(id) / enable(id,enabled)。"),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -987,10 +950,9 @@ def handle_rpc(msg: dict, client: str) -> dict | None:
         return _rpc_result(msg_id, {
             "protocolVersion": PROTOCOL if asked != PROTOCOL else asked,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "sim-mcp", "version": "0.1.8"},
-            "instructions": ("先 boot，再 load_image(hex=原始字节的十六进制)，然后 advance(n)。"
-                             "装真文件优先 POST /images（原始字节）；只能调工具时用 "
-                             "upload_image(name=..., b64=...)，大文件别走它。"
+            "serverInfo": {"name": "sim-mcp", "version": "0.1.10"},
+            "instructions": ("先 boot，再装固件：首选 POST /images（原始字节）；只能调工具时用 "
+                             "upload_image(name=..., b64=...)，大文件别走它。然后 advance(n)。"
                              "读状态用 inspect(kind=state)。长任务用 run(background=true)+poll_job。"
                              "任务收尾务必调 close_session 释放会话（单账号配额 2 条，别等空闲回收）；"
                              "长思考期间可调 keepalive（或让客户端 ping）续上空闲窗口。"),
@@ -1083,7 +1045,7 @@ def _resolve_client(token: str) -> tuple[bool, str]:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "sim-mcp/0.1.8"
+    server_version = "sim-mcp/0.1.10"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:  # 默认 access log 太吵，审计另有

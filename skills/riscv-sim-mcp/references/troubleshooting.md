@@ -53,7 +53,7 @@
 | `executed=1` 后 `stop_reason=trap`，`pc` 不变 | 内存里没有指令（固件没装上/装错段），`disasm` 确认 |
 | `executed=0` | `n` 被服务端夹住，或入口不在当前 pc |
 | `x5` 恒为 0 | 只跑了 1 条（第 2 条才写 3），或装的是 `.hex` 文本被当原始字节 |
-| `load_image` 回 `E_PROTO-08` | 给了 Intel HEX 文本；改成裸 `.bin` 或 `.elf` |
+| 装载回 `E_PROTO-08` | 给了 Intel HEX 文本；改成裸 `.bin` 或 `.elf` |
 | `entry` 不是期望值 | `.bin` 是 RawHex，没有 ELF 头 ⇒ 一律从 0 开始；要真实入口就给 `.elf` |
 | 陷阱后 console 停住、后续用例全丢 | 默认策略「交付即停」；要跑 handler 就先 `stop_policy {stop_on_trap:false, max_trap_events:N}` |
 | `stop_reason=budget`，pc 在 idle 的 `wif/jal` 循环 | 预算用尽（前缀模式缺省 1e6 条），回体 `budget_exhausted:true`；给 `steps` 再来，不是死锁 |

@@ -1321,13 +1321,28 @@ async fn disassemble(
     ))
 }
 
-/// 断点表的「新条目要什么」（**HTTP 面**的三选一）。
+/// 断点表的「新条目要什么」（**HTTP 面**的三种形态）。
+///
+/// ⚠️ **地址 / 符号可以带条件**（`condition` 可选）：内核的 `Breakpoint`
+/// 本来就是「地址命中 + 条件为真」两段判据（契约 v0.57 裁决 H）⇒ ⇒ HTTP
+/// 面曾经把它收窄成「三选一」，导致「地址 + 条件」这个合法组合**无路可走**
+/// ⇒ ⇒ MCP 侧只能二选一转发 ⇒ ⇒ 条件被静默丢弃（缺陷已修）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BreakpointPlan {
-    /// 直接给地址。
-    Address(u32),
+    /// 直接给地址（可带条件 ⇒ 该地址命中时还要谓词为真才停）。
+    Address {
+        /// 断点地址。
+        addr: u32,
+        /// 条件表达式原文（`None` ⇒ 无条件断点）。
+        condition: Option<String>,
+    },
     /// 给符号名 ⇒ 先 `ResolveSymbol` 拿到地址，再按 `kind = Symbol` 注册。
-    Symbol(String),
+    Symbol {
+        /// 原始符号名（落 `source_hint`）。
+        name: String,
+        /// 条件表达式原文（`None` ⇒ 无条件断点）。
+        condition: Option<String>,
+    },
     /// 只给条件表达式 ⇒ 观察式条目，`id = 0` 由内核分配。
     Condition(String),
 }
@@ -1335,52 +1350,67 @@ pub enum BreakpointPlan {
 /// `POST …/breakpoints` 的请求体。
 #[derive(Debug, Default, Deserialize)]
 pub struct BreakpointRequest {
-    /// 地址（与 `symbol`、`condition` 三选一）。
+    /// 地址（与 `symbol` 二选一；可再带 `condition`）。
     #[serde(default)]
     pub addr: Option<u32>,
-    /// 符号名（与 `addr`、`condition` 三选一）。
+    /// 符号名（与 `addr` 二选一；可再带 `condition`）。
     #[serde(default)]
     pub symbol: Option<String>,
-    /// 条件表达式（与 `addr`、`symbol` 三选一）。
+    /// 条件表达式。
+    ///
+    /// ⚠️ **两种用法**：与 `addr` / `symbol` 同时给 ⇒ 该地址断点的命中条件；
+    /// **单独**给 ⇒ 观察式条目（不绑地址）。
     #[serde(default)]
     pub condition: Option<String>,
 }
 
-/// 三选一的校验（**纯函数**，可单测）。
+/// 新条目的选择器 / 条件校验（**纯函数**，可单测）。
 ///
-/// 给两个 / 给零个都拒：这条请求的三种形态在语义上**互斥**（地址是给定
-/// 事实、符号要解析、条件不绑地址）⇒ 允许两个同时出现就是允许自相矛盾。
+/// 规则（与内核能力一一对应）：
+///
+/// * `addr` 与 `symbol` **互斥**：两个一起给就是自相矛盾（一个给定事实、
+///   一个要解析）⇒ ⇒ 拒；
+/// * 两个都**不给** ⇒ 只能走「纯条件」观察式条目；连条件也没有 ⇒ 拒；
+/// * `condition` **可以**与 `addr` / `symbol` 同时给 ⇒ 注册成**带条件的
+///   地址断点**；给了但**是空白串** ⇒ 拒（否则会静默退化成无条件断点）；
+/// * 只给 `condition` ⇒ 观察式条目（`breakpoint_hit` 的谓词路径）。
+///
+/// ⚠️ 空白串一律按「给了但不合法」拒，**不**当成 `None` —— 静默降级成
+/// 无条件断点正是这个缺陷的形态。
 pub fn plan_breakpoint(request: BreakpointRequest) -> Result<BreakpointPlan, ApiError> {
-    let given = [
-        request.addr.is_some(),
-        request.symbol.is_some(),
-        request.condition.is_some(),
-    ]
-    .iter()
-    .filter(|given| **given)
-    .count();
-    if given != 1 {
+    if request.addr.is_some() && request.symbol.is_some() {
         return Err(ApiError::bad_request(
-            "give exactly one of `addr`, `symbol`, `condition`",
+            "give only one of `addr` / `symbol` (they are mutually exclusive)",
         ));
     }
+    let condition = match request.condition {
+        None => None,
+        Some(text) if text.trim().is_empty() => {
+            return Err(ApiError::bad_request(
+                "field `condition` must not be blank (omit it for an unconditional breakpoint)",
+            ));
+        }
+        Some(text) => Some(text),
+    };
     if let Some(addr) = request.addr {
-        return Ok(BreakpointPlan::Address(addr));
+        return Ok(BreakpointPlan::Address { addr, condition });
     }
     if let Some(symbol) = request.symbol {
         let symbol = symbol.trim().to_string();
         if symbol.is_empty() {
             return Err(ApiError::bad_request("field `symbol` must not be blank"));
         }
-        return Ok(BreakpointPlan::Symbol(symbol));
+        return Ok(BreakpointPlan::Symbol {
+            name: symbol,
+            condition,
+        });
     }
-    let condition = request.condition.unwrap_or_default();
-    if condition.trim().is_empty() {
-        return Err(ApiError::bad_request(
-            "field `condition` must not be blank (use `addr` for an unconditional breakpoint)",
-        ));
+    match condition {
+        Some(condition) => Ok(BreakpointPlan::Condition(condition)),
+        None => Err(ApiError::bad_request(
+            "give `addr`, `symbol`, or `condition`",
+        )),
     }
-    Ok(BreakpointPlan::Condition(condition))
 }
 
 /// 读断点表（R-07）。
@@ -1393,26 +1423,31 @@ async fn list_breakpoints(
     ))
 }
 
-/// 下断点（R-07）：地址 / 符号 / 条件三选一，回执是**当前真实表**。
+/// 下断点（R-07）：地址 / 符号（二选一，可带条件）/ 纯条件，回执是**当前
+/// 真实表**。
 ///
 /// ⚠️ **符号类必须先解地址**：内核的 `SetBreakpoint` 只认 `addr`（`kind`
 /// 只是来源标记，不负责解析）⇒ ⇒ 服务端先发 `ResolveSymbol`，解不出来就
 /// 如实拒，**不编**一个地址。
+///
+/// ⚠️ **带条件的地址断点**（`addr`/`symbol` + `condition`）原样把条件交给
+/// 内核：条件文法的解析 / 绑定 / 求值**只有内核一个落点**，服务端只转发
+/// ⇒ ⇒ 表达式非法时就由内核回 `E_DBG-02`（表不变），不在这里二次校验。
 async fn set_breakpoint(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(request): Json<BreakpointRequest>,
 ) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
     let breakpoint = match plan_breakpoint(request)? {
-        BreakpointPlan::Address(addr) => Breakpoint {
+        BreakpointPlan::Address { addr, condition } => Breakpoint {
             id: addr,
             addr,
             source_hint: None,
             enabled: true,
             kind: BreakpointKind::Address,
-            condition: None,
+            condition,
         },
-        BreakpointPlan::Symbol(name) => {
+        BreakpointPlan::Symbol { name, condition } => {
             let resolved = state
                 .registry
                 .debug(&id, CommandPayload::ResolveSymbol { name: name.clone() })?;
@@ -1433,7 +1468,7 @@ async fn set_breakpoint(
                 source_hint: Some(name),
                 enabled: true,
                 kind: BreakpointKind::Symbol,
-                condition: None,
+                condition,
             }
         }
         BreakpointPlan::Condition(condition) => Breakpoint {
@@ -2762,16 +2797,32 @@ mod tests {
         );
     }
 
-    /// 断点三选一：只给一个才通过；给零个 / 两个都拒。
+    /// 断点选择器：`addr` 与 `symbol` 互斥；`condition` 可与任一同时给；
+    /// 只给 `condition` ⇒ 观察式条目；空白串一律拒（不静默降级）。
     #[test]
-    fn plan_breakpoint_requires_exactly_one_selector() {
+    fn plan_breakpoint_accepts_a_selector_with_an_optional_condition() {
         assert_eq!(
             plan_breakpoint(BreakpointRequest {
                 addr: Some(0x20),
                 ..Default::default()
             })
             .expect("只给地址"),
-            BreakpointPlan::Address(0x20)
+            BreakpointPlan::Address {
+                addr: 0x20,
+                condition: None
+            }
+        );
+        assert_eq!(
+            plan_breakpoint(BreakpointRequest {
+                addr: Some(0x20),
+                condition: Some("x14 == 999999".into()),
+                ..Default::default()
+            })
+            .expect("地址 + 条件（缺陷修复点：这组合曾经无路可走）"),
+            BreakpointPlan::Address {
+                addr: 0x20,
+                condition: Some("x14 == 999999".into())
+            }
         );
         assert_eq!(
             plan_breakpoint(BreakpointRequest {
@@ -2779,16 +2830,31 @@ mod tests {
                 ..Default::default()
             })
             .expect("只给符号（首尾空白要剪掉）"),
-            BreakpointPlan::Symbol("main".into())
+            BreakpointPlan::Symbol {
+                name: "main".into(),
+                condition: None
+            }
         );
-        assert!(matches!(
+        assert_eq!(
+            plan_breakpoint(BreakpointRequest {
+                symbol: Some("main".into()),
+                condition: Some("x14 > 100000".into()),
+                ..Default::default()
+            })
+            .expect("符号 + 条件"),
+            BreakpointPlan::Symbol {
+                name: "main".into(),
+                condition: Some("x14 > 100000".into())
+            }
+        );
+        assert_eq!(
             plan_breakpoint(BreakpointRequest {
                 condition: Some("x1 == 0".into()),
                 ..Default::default()
             })
             .expect("只给条件"),
-            BreakpointPlan::Condition(_)
-        ));
+            BreakpointPlan::Condition("x1 == 0".into())
+        );
 
         for request in [
             BreakpointRequest::default(),
@@ -2797,12 +2863,25 @@ mod tests {
                 symbol: Some("main".into()),
                 condition: None,
             },
+            // 互斥判据**优先于**条件：三个一起给照样拒。
+            BreakpointRequest {
+                addr: Some(1),
+                symbol: Some("main".into()),
+                condition: Some("x1 == 1".into()),
+            },
             BreakpointRequest {
                 symbol: Some("   ".into()),
                 ..Default::default()
             },
             BreakpointRequest {
                 condition: Some("  ".into()),
+                ..Default::default()
+            },
+            // ⚠️ 空白条件**不能**被当成「没给条件」⇒ ⇒ 那样就是那个静默
+            //    退化成无条件断点的缺陷。
+            BreakpointRequest {
+                addr: Some(4),
+                condition: Some(" \t".into()),
                 ..Default::default()
             },
         ] {

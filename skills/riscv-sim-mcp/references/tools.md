@@ -1,4 +1,4 @@
-# 工具面细节（sim-mcp 0.1.8）
+# 工具面细节（sim-mcp 0.1.10）
 
 所有工具都是 `tools/call`，返回 `structuredContent = {summary, data}`：`summary` 是给人读的
 一行，`data` 是给判断用的结构。失败时 `isError: true`，`content[0].text` 带错误码。
@@ -9,20 +9,9 @@
 - 返回：`{session_id, board, reused}`
 - 幂等：同一客户端、同一个 `board` 再调一次拿到同一个 `session_id`，`reused:true`
 - **板是建会话时定死的**：给一个和当前不同的 `board` 会重建会话（0.1.1 起，审计里留
-  `rebind` 一行）；不传 board 首次建会话 ⇒ 会话没板 ⇒ 后续 `load_image` 回 `E_PLT-22`
+  `rebind` 一行）；不传 board 首次建会话 ⇒ 会话没板 ⇒ 后续装载回 `E_PLT-22`
 - 会话池 8 个，空闲 `SIM_MCP_IDLE_SECS`（默认 300s）被回收；回收是服务端主动 DELETE，
   客户端不用管
-
-## load_image
-
-- **本 skill 首选的装载入口是 `POST /images`（见下节）；只能调工具的客户端用
-  `upload_image`（见后面 `upload_image` 一节）。** 这个工具只留 `hex`
-  （8 字节基线自检），协议上还存在 `b64` / `path` 两个参数，但**不要用**：`b64` 烧上下文、
-  `path` 依赖「文件已经在服务器上」这个本 skill 无法核实的前提（账号模式下是 `<你的账号>/` 目录，相对名会被解析，但仍建议走上传）。
-- 返回：`{name, kind, entry, segments:[{base,size}]}`
-- `name` 的扩展名决定解析：`.bin` ⇒ RawHex，`.elf` ⇒ ELF；**`.hex` 文本会被
-  `E_PROTO-08` 拒**（那是 Intel HEX 格式，不是原始字节）
-- 装载后会复位到 `entry`，`t_ps` 归零
 
 ## 文件上行 `POST /images`（不是 MCP 工具）
 
@@ -36,7 +25,7 @@ content-type: application/octet-stream
 ```
 
 - 回体：`{ok, session_id, bytes, name, kind, entry, segments:[{base,size}], pc}`
-- 装完**即复位到 entry**；不用再调 `load_image`
+- 装完**即复位到 entry**
 - 目标会话必须是本客户端的（先 `boot`）；没有会话回 `409 / E_MCP-02`
 - 上限 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB）：超了 `413 / E_MCP-09`；空 body `400 / E_MCP-08`
 - 为什么不用工具参数：100 KB 的 ELF base64 之后是 133 K 字符，等于把上下文烧光；
@@ -122,7 +111,11 @@ upload_image {"name": "fw.elf", "b64": "<文件原始字节的 base64>"}
 ## breakpoints
 
 - `op=list` 无参
-- `op=set` 三选一：`addr`（十进制）、`symbol`、`condition`（只取第一个命中的字段）
+- `op=set`：`addr`（十进制）与 `symbol` **二选一**（都给 ⇒ 服务端 400），
+  两者都可再带 `condition` ⇒ **带条件的地址断点**（该地址命中时还要谓词为真才停）；
+  **只给** `condition` ⇒ 观察式条目（不绑地址，按指令步求值）
+- `condition` 是**可选修饰**，不会被静默丢弃（旧版 elif 链会：给了 `addr` +
+  `condition` 时条件不生效）；空白条件按 400 拒，**不**退化成无条件断点
 - `op=clear` 要 `id`（断点表里的 id，不是地址）
 - `op=enable` 要 `id` + `enabled`
 - 返回：`{breakpoints:[...]}`（工具层会把条数与前几条摘要打在 `summary` 里）
@@ -168,11 +161,11 @@ upload_image {"name": "fw.elf", "b64": "<文件原始字节的 base64>"}
 
 | 码 | 出处 | 含义 / 动作 |
 |---|---|---|
-| `E_MCP-03` | load_image / upload_image | 没给 hex（基线自检形态）、hex 不是合法十六进制；upload_image 缺 `name`/`b64` 或 b64 解不开 |
+| `E_MCP-03` | upload_image | 缺 `name` / `b64`，或 b64 解不开 |
 | `E_MCP-04` | advance | `n` 越界（不在 1..MAX_STEPS） |
 | `E_MCP-05` | poll_job | 缺 `job` |
 | `E_MCP-06` | inspect / disasm | `memory` 缺 `addr`，或 `kind` 不认识 |
-| `E_MCP-07` | breakpoints | `op` 不认识，或 `set` 三选一都没给 / `clear` 缺 `id` |
+| `E_MCP-07` | breakpoints | `op` 不认识，或 `set` 三个字段都没给 / `condition` 是空白 / `clear` 缺 `id` |
 | `E_MCP-08` | `POST /images` / upload_image | body 空（发的是 JSON 不是字节流），或 b64 解出空字节 |
 | `E_MCP-09` | `POST /images` / upload_image | 超过 `SIM_MCP_MAX_UPLOAD`（默认 16 MiB） |
 | `E_SESS-02` | 服务端 | 会话忙（409），等 200ms 重试 |
