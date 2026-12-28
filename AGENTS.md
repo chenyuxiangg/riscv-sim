@@ -70,11 +70,11 @@ RISC-V 仿真/调试平台 —— 多模块协作的端到端工程。详细设�
 
 ## Setup commands
 
-工具链：Rust stable（rustup）+ `wasm32-unknown-unknown` target + `wasm-pack`。
+工具链：共享环境提供 Rust 1.101（含 rustfmt / clippy / rust-src / `wasm32-unknown-unknown` / `wasm-pack`），CARGO_HOME 共享、`target/` 留 worktree；`rust-toolchain.toml` 的 stable 别名由 `RUSTUP_TOOLCHAIN` 覆盖。不要每会话 `rustup` / `cargo install`。
 
 | 动作 | 命令 |
 | --- | --- |
-| 安装依赖 | `rustup target add wasm32-unknown-unknown && cargo install wasm-pack` |
+| 安装依赖 | 已由共享环境提供；缺组件先 `env_status`，不要自行 rustup/cargo install |
 | 构建（native） | `cargo build` / `cargo build --release` |
 | 起前端 | `python3 tools/serve-front.py`（**唯一落点**，带 `Cache-Control: no-store`） |
 | 构建 WASM | `tools/build-wasm.sh` 或 `--release` |
