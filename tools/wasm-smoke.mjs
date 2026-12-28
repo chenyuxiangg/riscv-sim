@@ -699,13 +699,18 @@ check(
      * @returns {object}
      */
     function boardMetadata() {
+        // ⚠️ **v0.77（STAGE-53）**：`region_budget_bytes` / `max_region_bytes`
+        //   两个键**已从描述里删掉**（预算概念整体退役 ⇒ 段的 `size` 就是
+        //   它的容量）⇒ ⇒ 夹具**不能再带**它们：内核照收但**不回写**
+        //   （`PlatformDescription` 没有这两个字段）⇒ ⇒ 规范化比对照样判
+        //   「A ≠ 基座 / B ≠ 草稿」⇒ ⇒ 断言全红（那正是本夹具此前 3 项失败
+        //   的唯一原因）。老描述**带**这两个键仍能解析（serde 忽略未知键）
+        //   ⇒ ⇒ 所以少了它们只是**去掉噪音**，不是改判据。
         return {
             schema_version: PLATFORM_SCHEMA_VERSION,
             id: "smoke-board",
             name: "Smoke board",
             priority: 100,
-            region_budget_bytes: 16 * 1024 * 1024,
-            max_region_bytes: null,
         };
     }
 
