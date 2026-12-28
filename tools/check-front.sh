@@ -137,3 +137,30 @@ else
     echo
     echo "==> SKIP: dev server cache headers (python3 not found)"
 fi
+
+# ---------------------------------------------------------------------------
+# 门禁夹具与契约的**同形**（v0.144 · `tools/fixture-contract-check.mjs`）
+# ---------------------------------------------------------------------------
+#
+# ⚠️ **Why this is in the default gate**：门禁脚本里的板描述夹具是**手写**
+#   字面量，契约层的 `PlatformDescription` 是**另一个**落点 ⇒ ⇒ 契约删键
+#   时夹具不会自己跟着变 ⇒ ⇒ 而内核由 serde **静默忽略未知键** ⇒ ⇒ 夹具
+#   **照样能装**、只是那些键**再也不回写** ⇒ ⇒ 「规范化 JSON 逐字段相同」
+#   这类判据**恒假** ⇒ ⇒ 门禁红在**离病因很远的地方**。
+#
+#   实测两次：v0.77 退役两个预算键（3 项断言全红 + 十张板带死键）、
+#   v0.142 退役 `bridge` / `auto_selectable` / `pins`（五张死板活到今天，
+#   其中一张用的器件类型已从契约**彻底删除** ⇒ ⇒ 交内核直接被拒）。
+#
+# ⇒ ⇒ 这个检查让下一次改契约**立刻红在夹具上**。它只读文件，秒级。
+if [ "$IMPACT_MODE" = "0" ] && command -v node >/dev/null 2>&1; then
+    echo
+    echo "==> fixture ⇄ contract shape (tools/fixture-contract-check.mjs)"
+    node tools/fixture-contract-check.mjs || exit 1
+elif [ "$IMPACT_MODE" = "1" ]; then
+    echo
+    echo "==> SKIP: fixture ⇄ contract shape（--impact 只跑受影响的用例）"
+else
+    echo
+    echo "==> SKIP: fixture ⇄ contract shape (node not found)"
+fi

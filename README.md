@@ -291,7 +291,7 @@ node tools/browser-verify.mjs
 | 8 | `tools/boot-osz.sh` | 真实 RTOS 与 Spike 逐字节对拍（需仓外 osz ELF + Spike，不进默认门禁） |
 | 9 | **变异自检**（每批至少一条「对照变异 0 红」） | 判别力的证据：真变异必须精确红在预期处，对照变异必须 0 红 |
 
-另有台账口径自检（`tools/ledger_check.py`）、场景码口径自检（`tools/error_code_check.py`）、前端归属口径自检（`tools/front_test_attrib.py`）、文档自检（`tools/doc_check.py` 及各 `stage*_check.py`）等附属门禁。
+另有台账口径自检（`tools/ledger_check.py`）、场景码口径自检（`tools/error_code_check.py`）、前端归属口径自检（`tools/front_test_attrib.py`）、门禁夹具同形自检（`tools/fixture-contract-check.mjs`，随 `tools/check-front.sh` 跑）、文档自检（`tools/doc_check.py` 及各 `stage*_check.py`）等附属门禁。
 
 ---
 

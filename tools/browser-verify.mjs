@@ -94,9 +94,6 @@ import {
     UI_IMAGE_ELF_MARKER_B,
     UI_IMAGE_ELF_PADDR,
     UI_IMAGE_ELF_X3_B,
-    GPIO_PIN_IRQ_ELF_FAIL_MARKER,
-    GPIO_PIN_IRQ_ELF_MARKER,
-    buildGpioPinIrqElf,
     buildUiImageElf,
     buildElfFromWords,
     checkEncoderAgainstDemoFirmware,
@@ -1846,126 +1843,6 @@ const BV_DEMO_BOARD = {
 const BV_NEW_RAM_SIZE = 8388608;
 /** 写进新 RAM 的那个值（0xA5A5_A5A5 ⇒ 肉眼可辨）。 */
 const BV_NEW_RAM_VALUE = 0xa5a5a5a5;
-
-// ---------------------------------------------------------------------------
-// STAGE-50 · v0.74 批的**夹具板**（引脚级连线）
-// ---------------------------------------------------------------------------
-
-/**
- * 一块**带引脚级连线**的板（v0.74 · STAGE-50 · B-156）。
- *
- * ⚠️ **形状 = qemu-virt 那张**（RAM 在 0x8000_0000 · PLIC 在 0x0c00_0000 ·
- *   UART0 在 0x1000_0000 · GPIO0 在 0x4000_0000）⇒ ⇒ ⇒ 那份**引脚级固件**
- *   里写死的地址**正好**对上（⇒ ⇒ 固件与这块板是**一对**）⇒ ⇒ ⇒ 固件里的
- *   PLIC / GPIO / UART 基址**不许**乱改。
- *
- * ⚠️ **那根线**：GPIO0 的**引脚 3** ⇒ ⇒ PLIC 的**源 11** ⇒ ⇒ ⇒ 引脚号与
- *   源号**两个号各管各的**（规格 §2.3）⇒ ⇒ ⇒ 这里**两个都写**。
- *
- * ⚠️ **必须有 CLINT**（v0.74 · STAGE-50 · B-156b 真机实测钉死的）：宿主的
- *   `sync_interrupts` 开头「没有 CLINT 时间源 ⇒ 整个函数直接返回」（存量
- *   不变式）⇒ ⇒ ⇒ **没有 CLINT 的板：连线的抬线永不执行** ⇒ ⇒ guest 永远
- *   领不到那个源（B-156b 在真机上打出「X」的根因）⇒ ⇒ Rust 侧的 K 测试用
- *   的是**内置 qemu-virt**（带 CLINT）⇒ ⇒ 过了 ⇒ ⇒ 而这块夹具板当初漏了
- *   CLINT ⇒ ⇒ 形状**不再**等于 qemu-virt ⇒ ⇒ 真机门禁把它逮住了 ⇒ ⇒ 补上
- *   （基址 0x0200_0000 · 与内置描述逐字一致）。
- */
-const BV_PIN_LEVEL_BOARD = {
-    schema_version: 3,
-    id: "browser-verify-pin-level",
-    name: "browser-verify 引脚级连线板",
-    priority: 997,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 201326592, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: [
-        { from: { device: "GPIO0", event: "pin_irq", pin: 3 }, to: { device: "PLIC", source: 11 } },
-    ],
-};
-
-/**
- * **老格式**的那块板（v0.74 · STAGE-50 · B-158）—— 一根 `rx_ready` 的线。
- *
- * ⚠️ **没有 `pin`** ⇒ ⇒ **老描述逐字不变** ⇒ ⇒ ⇒ 存量板档案**零风险**那条
- *   在真机上**也**验得到。
- */
-
-/**
- * **老格式 + 旧键**的板（v0.76 · STAGE-52 · B-174 对照）—— 带已废弃的
- * `auto_selectable` 键 ⇒ ⇒ 旧档案**照旧**能解析、装载 ⇒ ⇒ 摘除的是**新
- * 描述**的键，**不是**把存量档案打进冷宫。
- *
- * ⚠️ **schema 4**（v0.75 的契约）⇒ ⇒ 没有 `pins` ⇒ ⇒ 只证明「老描述 +
- * 旧键**照旧能装**」这条。
- */
-const BV_LEGACY_AUTOSELECT_BOARD = {
-    schema_version: 4,
-    id: "browser-verify-legacy-autoselect",
-    name: "browser-verify 老格式带旧键板",
-    priority: 994,
-    auto_selectable: false,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 201326592, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: [
-        { from: { device: "UART0", event: "rx_ready" }, to: { device: "PLIC", source: 10 } },
-    ],
-};
-
-const BV_OLD_BRIDGE_BOARD = {
-    schema_version: 2,
-    id: "browser-verify-old-bridge",
-    name: "browser-verify 老连线板",
-    priority: 996,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 201326592, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: [
-        { from: { device: "UART0", event: "rx_ready" }, to: { device: "PLIC", source: 10 } },
-    ],
-};
-
-/**
- * 一块**写着非法事件名**的板（v0.74 · STAGE-50 · B-159）。
- *
- * ⚠️ **期望**：内核**拒**它 ⇒ ⇒ 界面显示**既有码** `E_PLT-16` ⇒ ⇒ ⇒
- *   **零新场景码**那条在真机上**也**成立。
- */
-const BV_ILLEGAL_EVENT_BOARD = {
-    ...BV_PIN_LEVEL_BOARD,
-    id: "browser-verify-illegal-event",
-    name: "browser-verify 非法事件名板",
-    bridge: [
-        { from: { device: "GPIO0", event: "not_an_event" }, to: { device: "PLIC", source: 11 } },
-    ],
-};
-
-/**
- * 一块**没有连线**的板（v0.74 · STAGE-50 · B-160）。
- *
- * ⚠️ **期望**：**照旧能装** ⇒ ⇒ ⇒ 界面上画的线**没有**弄坏既有板。
- */
-const BV_NO_BRIDGE_BOARD = {
-    ...BV_PIN_LEVEL_BOARD,
-    id: "browser-verify-no-bridge",
-    name: "browser-verify 没有连线的板",
-    bridge: [],
-};
 
 // ---------------------------------------------------------------------------
 // STAGE-51 · v0.75 批的**夹具板**（MCU 概念 + ISA 门禁）

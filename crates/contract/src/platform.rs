@@ -1470,16 +1470,29 @@ mod tests {
     /// 有该字段 ⇒ ⇒ 解析成功 + 描述合法 = 判据（不需要再断言字段值）。
     #[test]
     fn a2_legacy_auto_selectable_key_is_ignored() {
+        // ⚠️ **那三个退役键必须真的写在 JSON 里**（曾经写成不带它们的
+        //   样本 ⇒ ⇒ 这条用例**恒绿**、判别力为 0 ⇒ ⇒ 「老档案照旧能装」
+        //   那条承诺**没有任何门禁**在守）。
         let raw = r#"{
             "schema_version": 1,
             "id": "x",
             "name": "x",
             "priority": 1,
+            "auto_selectable": false,
+            "region_budget_bytes": 16777216,
+            "max_region_bytes": 16777216,
             "regions": [ { "kind": "ram", "base": 0, "size": 1024 } ]
         }"#;
         let desc: PlatformDescription = serde_json::from_str(raw).expect("必须能解析");
         desc.validate().expect("带废弃键的老描述仍必须合法");
         assert_eq!(desc.id, "x");
+        // 回写时那三个键**不再出现**（退役了就真的没了，不是藏起来）
+        let json = serde_json::to_value(&desc).expect("json");
+        assert_eq!(
+            keys(&json),
+            vec!["id", "name", "priority", "regions", "schema_version"],
+            "退役键不许被原样带回来"
+        );
     }
     /// **A-2** — the **region** key sets are pinned, one per `kind`.
     ///

@@ -144,6 +144,7 @@ riscv_sim/
 | `ledger_check.py` | 台账口径自检（`--ledger` 真台账 / `--self-test` 夹具） |
 | `front_test_attrib.py` | 台账 §0.1 前端两行「测试」列的唯一算法（从当前树重算） |
 | `doc_check.py` | Markdown 文档自检 7 项 |
+| `fixture-contract-check.mjs` | 门禁**夹具 ⇄ 契约同形**自检（板描述的顶层键 ⊆ `PlatformDescription` 字段集 · region `kind` ∈ `RegionSpec` 变体 · 器件类型 ∈ `DeviceSpec` 变体 · 死夹具）。判据**从 `crates/contract/src/platform.rs` 源码推导**，不抄常量；随 `tools/check-front.sh` 全量跑（127 = 读不到契约源码 = 前置缺失，不是过） |
 | `watchdog.pl` | 可移植超时看门狗（fork + 进程组 SIGKILL；124 = HANG） |
 
 ---
