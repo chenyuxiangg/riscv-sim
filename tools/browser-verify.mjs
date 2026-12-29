@@ -94,14 +94,8 @@ import {
     UI_IMAGE_ELF_MARKER_B,
     UI_IMAGE_ELF_PADDR,
     UI_IMAGE_ELF_X3_B,
-    GPIO_PIN_IRQ_ELF_FAIL_MARKER,
-    GPIO_PIN_IRQ_ELF_MARKER,
-    buildGpioPinIrqElf,
     buildUiImageElf,
     buildElfFromWords,
-    PINMUX_IRQ_ELF_MARKER_A3,
-    PINMUX_IRQ_ELF_MARKER_B11,
-    buildPinmuxIrqElf,
     checkEncoderAgainstDemoFirmware,
 } from "./ui-image-fixture.mjs";
 // ⚠️ **断点靶点不是写死的**（STAGE-35 · v0.50 批 · B 组）⇒ ⇒ 从仓内那份
@@ -1790,8 +1784,12 @@ async function runTerminalScreenProbe(cdp, opts) {
  * 这一段配置的那张板。
  *
  * ⚠️ **必须是一份合法的描述**（契约层 V-1 ~ V-9）：`schema_version` 是
- * **描述自己的版本 1**（**不是**契约的 6）· `id` 非空 · 每段的声明
- * `size` ≤ `region_budget_bytes`（V-7）· 两段**不重叠**（V-6）。
+ * **描述自己的版本 1**（**不是**契约的 6）· `id` 非空 · 两段**不重叠**（V-6）。
+ *
+ * ⚠️ **v0.77（STAGE-53）**：`region_budget_bytes` / `max_region_bytes`
+ * **两个键已从描述里删掉**（每区域预算整体退役 ⇒ 段的 `size` 就是它的容量）
+ * ⇒ ⇒ 夹具**不再写**它们（内核由 serde 忽略未知键 ⇒ 写了也不生效 ⇒
+ * 留在夹具里只是**死配置 + 指向已删规则 V-7 的假注释**）。
  *
  * ⚠️ **为什么第一段在 0**：demo 固件落在基址 0 ⇒ 这张板必须装得下它，
  * 否则「重新装载工程」会失败 ⇒ 用户的板就永远生效不了（那正是
@@ -1805,7 +1803,6 @@ const BV_BOARD = {
     id: "browser-verify-board",
     name: "browser-verify 板",
     priority: 999,
-    region_budget_bytes: 8388608,
     regions: [
         { kind: "ram", base: 0, size: 1048576 },
         { kind: "ram", base: 2147483648, size: 8388608 },
@@ -1832,7 +1829,6 @@ const BV_DEMO_BOARD = {
     id: "browser-verify-demo",
     name: "browser-verify demo 板",
     priority: 998,
-    region_budget_bytes: 134217728,
     regions: [
         { kind: "ram", base: 0, size: 1048576 },
         // ⚠️ **v0.76 施工期补丁**：demo 固件要写 GPIO0.OUT、串口输出
@@ -1847,171 +1843,6 @@ const BV_DEMO_BOARD = {
 const BV_NEW_RAM_SIZE = 8388608;
 /** 写进新 RAM 的那个值（0xA5A5_A5A5 ⇒ 肉眼可辨）。 */
 const BV_NEW_RAM_VALUE = 0xa5a5a5a5;
-
-// ---------------------------------------------------------------------------
-// STAGE-50 · v0.74 批的**夹具板**（引脚级连线）
-// ---------------------------------------------------------------------------
-
-/**
- * 一块**带引脚级连线**的板（v0.74 · STAGE-50 · B-156）。
- *
- * ⚠️ **形状 = qemu-virt 那张**（RAM 在 0x8000_0000 · PLIC 在 0x0c00_0000 ·
- *   UART0 在 0x1000_0000 · GPIO0 在 0x4000_0000）⇒ ⇒ ⇒ 那份**引脚级固件**
- *   里写死的地址**正好**对上（⇒ ⇒ 固件与这块板是**一对**）⇒ ⇒ ⇒ 固件里的
- *   PLIC / GPIO / UART 基址**不许**乱改。
- *
- * ⚠️ **那根线**：GPIO0 的**引脚 3** ⇒ ⇒ PLIC 的**源 11** ⇒ ⇒ ⇒ 引脚号与
- *   源号**两个号各管各的**（规格 §2.3）⇒ ⇒ ⇒ 这里**两个都写**。
- *
- * ⚠️ **必须有 CLINT**（v0.74 · STAGE-50 · B-156b 真机实测钉死的）：宿主的
- *   `sync_interrupts` 开头「没有 CLINT 时间源 ⇒ 整个函数直接返回」（存量
- *   不变式）⇒ ⇒ ⇒ **没有 CLINT 的板：连线的抬线永不执行** ⇒ ⇒ guest 永远
- *   领不到那个源（B-156b 在真机上打出「X」的根因）⇒ ⇒ Rust 侧的 K 测试用
- *   的是**内置 qemu-virt**（带 CLINT）⇒ ⇒ 过了 ⇒ ⇒ 而这块夹具板当初漏了
- *   CLINT ⇒ ⇒ 形状**不再**等于 qemu-virt ⇒ ⇒ 真机门禁把它逮住了 ⇒ ⇒ 补上
- *   （基址 0x0200_0000 · 与内置描述逐字一致）。
- */
-const BV_PIN_LEVEL_BOARD = {
-    schema_version: 3,
-    id: "browser-verify-pin-level",
-    name: "browser-verify 引脚级连线板",
-    priority: 997,
-    region_budget_bytes: 134217728,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 201326592, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: [
-        { from: { device: "GPIO0", event: "pin_irq", pin: 3 }, to: { device: "PLIC", source: 11 } },
-    ],
-};
-
-/**
- * **老格式**的那块板（v0.74 · STAGE-50 · B-158）—— 一根 `rx_ready` 的线。
- *
- * ⚠️ **没有 `pin`** ⇒ ⇒ **老描述逐字不变** ⇒ ⇒ ⇒ 存量板档案**零风险**那条
- *   在真机上**也**验得到。
- */
-
-/**
- * **引脚复用**板（v0.76 · STAGE-52 · B-171 / B-172）。
- *
- * ⚠️ **schema 5**（本批契约）⇒ ⇒ 带 `pins` 段（功能列表）+ **独立 PINMUX
- *   外设器件** ⇒ ⇒ 装载固件**不兜底**、引脚规格**只读展示**。
- *
- * ⚠️ **地址布局与固件逐字同源**（`buildPinmuxIrqElf` 的机器码按这里的
- *   base 写死）：GPIO0 = `0x4000_0000` · PINMUX = `0x4000_1000`（选择
- *   寄存器偏移 `0x4×引脚号`）· PLIC = `0xc000_0000`（enable `+0x4×源` ·
- *   claim/complete `+0x200004`）· UART0 = `0x1000_0000`。
- *
- * ⚠️ **bridge 留空**（本批判据走 **pinmux 路由**，不挂 `pin_irq` 线 ⇒ ⇒
- *   E_PLT-19 冲突校验的“反证面”由契约/内核测试盖，真机只走通电路径）。
- */
-const BV_PINMUX_BOARD = {
-    schema_version: 5,
-    id: "browser-verify-pinmux",
-    name: "browser-verify 引脚复用板",
-    priority: 995,
-    region_budget_bytes: 134217728,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 3221225472, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "peripheral", base: 1073741824 + 4096, device: { device: "pinmux", id: "PINMUX" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: null,
-    pins: [
-        {
-            device: "GPIO0",
-            pin: "pin3",
-            functions: [
-                { name: "uart_tx", direction: "output", irq: { source: 3 } },
-                { name: "gpio_in", direction: "input", irq: { source: 11 } },
-            ],
-        },
-    ],
-};
-
-/**
- * **老格式 + 旧键**的板（v0.76 · STAGE-52 · B-174 对照）—— 带已废弃的
- * `auto_selectable` 键 ⇒ ⇒ 旧档案**照旧**能解析、装载 ⇒ ⇒ 摘除的是**新
- * 描述**的键，**不是**把存量档案打进冷宫。
- *
- * ⚠️ **schema 4**（v0.75 的契约）⇒ ⇒ 没有 `pins` ⇒ ⇒ 只证明「老描述 +
- * 旧键**照旧能装**」这条。
- */
-const BV_LEGACY_AUTOSELECT_BOARD = {
-    schema_version: 4,
-    id: "browser-verify-legacy-autoselect",
-    name: "browser-verify 老格式带旧键板",
-    priority: 994,
-    region_budget_bytes: 134217728,
-    auto_selectable: false,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 201326592, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: [
-        { from: { device: "UART0", event: "rx_ready" }, to: { device: "PLIC", source: 10 } },
-    ],
-};
-
-const BV_OLD_BRIDGE_BOARD = {
-    schema_version: 2,
-    id: "browser-verify-old-bridge",
-    name: "browser-verify 老连线板",
-    priority: 996,
-    region_budget_bytes: 134217728,
-    regions: [
-        { kind: "ram", base: 0, size: 1048576 },
-        { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
-        { kind: "peripheral", base: 201326592, device: { device: "plic", id: "PLIC", sources: 64, contexts: 16 } },
-        { kind: "peripheral", base: 268435456, device: { device: "uart16550", id: "UART0", irq_line: 1, baud_rate: 115200 } },
-        { kind: "peripheral", base: 1073741824, device: { device: "gpio", id: "GPIO0" } },
-        { kind: "ram", base: 2147483648, size: 134217728 },
-    ],
-    bridge: [
-        { from: { device: "UART0", event: "rx_ready" }, to: { device: "PLIC", source: 10 } },
-    ],
-};
-
-/**
- * 一块**写着非法事件名**的板（v0.74 · STAGE-50 · B-159）。
- *
- * ⚠️ **期望**：内核**拒**它 ⇒ ⇒ 界面显示**既有码** `E_PLT-16` ⇒ ⇒ ⇒
- *   **零新场景码**那条在真机上**也**成立。
- */
-const BV_ILLEGAL_EVENT_BOARD = {
-    ...BV_PIN_LEVEL_BOARD,
-    id: "browser-verify-illegal-event",
-    name: "browser-verify 非法事件名板",
-    bridge: [
-        { from: { device: "GPIO0", event: "not_an_event" }, to: { device: "PLIC", source: 11 } },
-    ],
-};
-
-/**
- * 一块**没有连线**的板（v0.74 · STAGE-50 · B-160）。
- *
- * ⚠️ **期望**：**照旧能装** ⇒ ⇒ ⇒ 界面上画的线**没有**弄坏既有板。
- */
-const BV_NO_BRIDGE_BOARD = {
-    ...BV_PIN_LEVEL_BOARD,
-    id: "browser-verify-no-bridge",
-    name: "browser-verify 没有连线的板",
-    bridge: [],
-};
 
 // ---------------------------------------------------------------------------
 // STAGE-51 · v0.75 批的**夹具板**（MCU 概念 + ISA 门禁）
@@ -2038,7 +1869,6 @@ const BV_MCU_BOARD = {
     id: "browser-verify-mcu",
     name: "browser-verify MCU 板",
     priority: 995,
-    region_budget_bytes: 134217728,
     regions: [
         { kind: "ram", base: 0, size: 1048576 },
         { kind: "peripheral", base: 33554432, device: { device: "clint", id: "CLINT", freq_hz: 10000000, harts: 1 } },
@@ -2148,7 +1978,6 @@ const BV_AUTO_BASE_BOARD = {
     id: "browser-verify-auto-base",
     name: "browser-verify 自动基址板",
     priority: 998,
-    region_budget_bytes: 16777216,
     regions: [
         { kind: "ram", size: 1048576 },
         { kind: "ram", size: 2097152 },
@@ -2168,7 +1997,6 @@ const BV_TIMER_BOARD = {
     id: "browser-verify-timer",
     name: "browser-verify 计时器板",
     priority: 996,
-    region_budget_bytes: 16777216,
     regions: [
         { kind: "ram", base: 0, size: 1048576 },
         {
@@ -2197,7 +2025,6 @@ const BV_UNKNOWN_BOARD = {
     id: "bv-unknown-board",
     name: "browser-verify 未知系统板",
     priority: 998,
-    region_budget_bytes: 1048576,
     regions: [
         { kind: "ram", base: 1073741824, size: 1048576 },
     ],
@@ -2224,7 +2051,6 @@ const BV_PARTIAL_BOARD = {
     id: "bv-partial-board",
     name: "browser-verify 部分落不在板",
     priority: 997,
-    region_budget_bytes: 1048576,
     regions: [
         { kind: "ram", base: 0, size: 16 },
         { kind: "ram", base: 16, size: 24 },
@@ -3992,9 +3818,11 @@ async function runBoardDeltaSection(cdp, opts) {
     // **对不上** ⇒ 前端按裁决 D 判成「整份替换」⇒ **差量这条路根本没被
     // 走到** ⇒ 门禁会**假红**（而且是「测的不是那条路」的红）。
     //
-    // ⚠️ **走真 UI 还有一层好处**：编辑器那一份是**七字段**（没有
-    // `max_region_bytes`），而「当前生效的图」是**八字段**（内核恒定写出）
-    // ⇒ 这一段**顺带**验了「缺省 ≡ null」的归一化。
+    // ⚠️ **v0.77（STAGE-53）**：描述顶层只剩**五个必填键**
+    // （`schema_version` / `id` / `name` / `priority` / `regions`）——
+    // `region_budget_bytes` / `max_region_bytes` 已删（预算整体退役）⇒ ⇒
+    // 这里**不再**有「编辑器七字段 vs 生效图八字段」那种缺省归一化要验
+    // （`auto_selectable` 也在 v0.76 退役）。判据仍是「元数据没变 ⇒ 差量」。
     // ⚠️ **v0.76（STAGE-52）**：`load-current` 已升级为**模板库入口**
     //（不再把「当前生效板」导入草稿——B1 不兜底）⇒ ⇒ 「载入生效图再改
     // 一段」这条旧 UI 链路不存在了 ⇒ ⇒ 这里直接以**生效图（BV_BOARD）
@@ -4163,9 +3991,11 @@ async function runBoardDeltaSection(cdp, opts) {
     // **它自己的整份路径**（`on_set_memory_map`）⇒ ⇒ 两条路径比的是
     // **同一个内核**的两条路。
     //
-    // ⚠️ **E2 用的是「用户配的那张板」**（草稿转成的七键描述）⇒ ⇒ 内核
-    // 自己补缺省（`auto_selectable` / `max_region_bytes`）⇒ ⇒ 与 E1
-    // （差量合成 ⇒ 也是内核补过缺省的）**可比**。
+    // ⚠️ **E2 用的是「用户配的那张板」**（草稿那份描述）⇒ ⇒ 与 E1
+    // （差量合成）**同一份输入** ⇒ ⇒ **可比**。
+    // ⚠️ **v0.77（STAGE-53）**：内核**不再**补 `max_region_bytes` 缺省
+    // （该键已删）⇒ ⇒ 两侧都是五个必填键的同一形状 ⇒ ⇒ 「逐字段相同」
+    // 这条判据**不靠**任何缺省补齐才成立。
     // ⚠️ **v0.85（裁决 B）**：原来的数据源是「捕获到的 `submit-memory-map`
     //   命令里的描述」—— 那条命令随 `#/memory-map` 编辑器一起没了 ⇒ ⇒ 读到
     //   `null` ⇒ ⇒ 内核报 `E_PROTO-08`（`expected struct PlatformDescription,
